@@ -131,10 +131,13 @@ func TestTimeoutPacketConnTooBigActivity(t *testing.T) {
 	}
 }
 
-// progressConn takes batches slowly, reporting each packet as it goes.
+// progressConn takes batches slowly, reporting each packet as it goes and
+// recording the conn's activity right after each report.
 type progressConn struct {
 	batchConn
-	gap time.Duration
+	gap  time.Duration
+	conn *TimeoutPacketConn
+	seen []time.Time
 }
 
 func (c *progressConn) WritePacketBatchProgress(buffers []*buf.Buffer, _ []M.Socksaddr, progress func()) error {
@@ -142,6 +145,9 @@ func (c *progressConn) WritePacketBatchProgress(buffers []*buf.Buffer, _ []M.Soc
 		time.Sleep(c.gap)
 		b.Release()
 		progress()
+		c.conn.access.RLock()
+		c.seen = append(c.seen, c.conn.active)
+		c.conn.access.RUnlock()
 	}
 	return nil
 }
@@ -150,28 +156,17 @@ func (c *progressConn) WritePacketBatchProgress(buffers []*buf.Buffer, _ []M.Soc
 // through a batch longer than the timeout, as packets written one by one
 // would.
 func TestTimeoutPacketConnBatchProgress(t *testing.T) {
-	under := &progressConn{gap: 20 * time.Millisecond}
+	under := &progressConn{gap: 2 * time.Millisecond}
 	_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
-	tc := conn.(*TimeoutPacketConn)
+	under.conn = conn.(*TimeoutPacketConn)
 	t.Cleanup(func() { conn.Close() })
 	w, ok := bufio.CreatePacketBatchWriter(conn)
 	if !ok {
 		t.Fatal("batch writer not passed through")
 	}
-	var seen []time.Time
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		for range 5 {
-			time.Sleep(25 * time.Millisecond)
-			tc.access.RLock()
-			seen = append(seen, tc.active)
-			tc.access.RUnlock()
-		}
-	}()
 	var bufs []*buf.Buffer
 	var dests []M.Socksaddr
-	for range 6 {
+	for range 4 {
 		b := buf.New()
 		b.WriteString("x")
 		bufs = append(bufs, b)
@@ -180,8 +175,9 @@ func TestTimeoutPacketConnBatchProgress(t *testing.T) {
 	if err := w.WritePacketBatch(bufs, dests); err != nil {
 		t.Fatal(err)
 	}
-	<-sampled
-	if len(seen) < 2 || seen[0].IsZero() || !seen[len(seen)-1].After(seen[0]) {
-		t.Fatalf("activity wasn't refreshed during the batch: %v", seen)
+	for i, at := range under.seen {
+		if at.IsZero() || i > 0 && !at.After(under.seen[i-1]) {
+			t.Fatalf("activity wasn't marked after packet %d: %v", i, under.seen)
+		}
 	}
 }
