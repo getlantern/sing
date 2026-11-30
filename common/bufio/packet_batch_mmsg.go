@@ -79,7 +79,7 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 	w.options = options
 	releaseSlotsFrom(w.buffers, 0)
 	w.buffers = make([]*buf.Buffer, options.BatchSize)
-	w.slots = min(8, options.BatchSize)
+	w.slots = min(batchStartSlots, options.BatchSize)
 	if !w.connected {
 		w.destinations = make([]M.Socksaddr, options.BatchSize)
 		w.names = make([]unix.RawSockaddrAny, options.BatchSize)
@@ -88,6 +88,10 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 	w.msgvec = make([]mmsghdr, options.BatchSize)
 	w.readFunc = func(fd uintptr) (done bool) {
 		n := w.slots
+		// The vectors point into the slots' buffers; cleared on the way
+		// out, they don't keep buffers released or handed out reachable.
+		defer clear(w.iovecs)
+		defer clear(w.msgvec)
 		fillSlots(w.buffers, n, w.options.NewPacketBuffer)
 		for i := 0; i < n; i++ {
 			buffer := w.buffers[i]
@@ -111,10 +115,12 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 				continue
 			case syscall.EAGAIN:
 				releaseSlotsFrom(w.buffers, min(n, batchIdleKeep))
+				w.slots = min(batchStartSlots, len(w.buffers))
 				return false
 			default:
 				if errno == syscall.EWOULDBLOCK {
 					releaseSlotsFrom(w.buffers, min(n, batchIdleKeep))
+					w.slots = min(batchStartSlots, len(w.buffers))
 					return false
 				}
 				w.readErr = os.NewSyscallError("recvmmsg", errno)
@@ -152,9 +158,14 @@ func (w *syscallPacketBatchReadWaiter) WaitReadPackets() (buffers []*buf.Buffer,
 	}
 	err = w.rawConn.Read(w.readFunc)
 	if err != nil {
+		if !E.IsTimeout(err) {
+			// Closed, or failed: the slots won't be read into again.
+			releaseSlotsFrom(w.buffers, 0)
+		}
 		return
 	}
 	if w.readErr != nil {
+		releaseSlotsFrom(w.buffers, 0)
 		if w.readErr == io.EOF {
 			return nil, nil, io.EOF
 		}
@@ -180,9 +191,14 @@ func (w *syscallPacketBatchReadWaiter) WaitReadConnectedPackets() (buffers []*bu
 	}
 	err = w.rawConn.Read(w.readFunc)
 	if err != nil {
+		if !E.IsTimeout(err) {
+			// Closed, or failed: the slots won't be read into again.
+			releaseSlotsFrom(w.buffers, 0)
+		}
 		return
 	}
 	if w.readErr != nil {
+		releaseSlotsFrom(w.buffers, 0)
 		if w.readErr == io.EOF {
 			return nil, M.Socksaddr{}, io.EOF
 		}

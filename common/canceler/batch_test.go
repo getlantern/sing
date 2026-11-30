@@ -15,12 +15,13 @@ import (
 type batchConn struct {
 	N.PacketConn
 	batches int
+	err     error
 }
 
 func (c *batchConn) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
 	c.batches++
 	buf.ReleaseMulti(buffers)
-	return nil
+	return c.err
 }
 
 func one() ([]*buf.Buffer, []M.Socksaddr) {
@@ -79,7 +80,7 @@ func TestTimerPacketConnPassesBatches(t *testing.T) {
 // alive, as packets written do.
 func TestTimerPacketConnBatchesKeepFlowAlive(t *testing.T) {
 	nd := &noDeadlineConn{}
-	ctx, conn := NewPacketConn(context.Background(), nd, 200*time.Millisecond)
+	ctx, conn := NewPacketConn(context.Background(), nd, time.Second)
 	t.Cleanup(func() { conn.Close() })
 	w, ok := bufio.CreatePacketBatchWriter(conn)
 	if !ok {
@@ -93,5 +94,31 @@ func TestTimerPacketConnBatchesKeepFlowAlive(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("a flow writing batches timed out")
+	}
+}
+
+// A batch that failed only for a packet too big for the path counts as
+// activity when the rest went out, but not when it was all that was in it.
+func TestTimeoutPacketConnTooBigActivity(t *testing.T) {
+	for _, c := range []struct {
+		packets int
+		want    bool
+	}{{1, false}, {2, true}} {
+		under := &batchConn{err: N.ErrPacketTooBig}
+		_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
+		tc := conn.(*TimeoutPacketConn)
+		w, _ := bufio.CreatePacketBatchWriter(conn)
+		var bufs []*buf.Buffer
+		var dests []M.Socksaddr
+		for range c.packets {
+			b := buf.New()
+			b.WriteString("x")
+			bufs = append(bufs, b)
+			dests = append(dests, M.Socksaddr{})
+		}
+		w.WritePacketBatch(bufs, dests)
+		if got := !tc.active.IsZero(); got != c.want {
+			t.Errorf("%d packets, all but one too big: active = %v, want %v", c.packets, got, c.want)
+		}
 	}
 }

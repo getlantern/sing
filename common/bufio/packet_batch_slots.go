@@ -7,6 +7,12 @@ import "github.com/sagernet/sing/common/buf"
 // waits, rather than a whole batch's worth.
 const batchIdleKeep = 4
 
+// batchStartSlots is how many slots a read offers after the socket has
+// been idle, whatever came before: a burst after sparse packets doesn't
+// start from one or two, and a packet after a burst doesn't take a full
+// batch of buffers.
+const batchStartSlots = 8
+
 // fillSlots readies buffers[:n] for a read, taking a buffer for each empty
 // slot, and returns any held beyond n to the pool.
 func fillSlots(buffers []*buf.Buffer, n int, newBuffer func() *buf.Buffer) {

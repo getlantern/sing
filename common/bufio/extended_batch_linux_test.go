@@ -27,6 +27,17 @@ type noBatchReader struct{ N.NetPacketConn }
 
 func (c *noBatchReader) Upstream() any { return c.NetPacketConn }
 
+// readerSplitConn sends reads to one layer, a reader that takes no batches,
+// and everything else to another, a UDP socket: UpstreamReader decides.
+type readerSplitConn struct {
+	net.PacketConn
+	reader N.PacketReader
+}
+
+func (c *readerSplitConn) Upstream() any           { return c.PacketConn }
+func (c *readerSplitConn) UpstreamReader() any     { return c.reader }
+func (c *readerSplitConn) ReaderReplaceable() bool { return true }
+
 func udpSocket(t *testing.T) net.PacketConn {
 	t.Helper()
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -49,6 +60,7 @@ func TestExtendedPacketConnFindsBatchReader(t *testing.T) {
 		{"replaceable wrapper", &lifetimeConn{NewPacketConn(udpSocket(t))}, true},
 		{"opaque wrapper", &opaqueConn{NewPacketConn(udpSocket(t))}, false},
 		{"reader without batches", &lifetimeConn{&noBatchReader{NewPacketConn(udpSocket(t))}}, false},
+		{"upstream reader decides", &readerSplitConn{PacketConn: NewPacketConn(udpSocket(t)), reader: &noBatchReader{NewPacketConn(udpSocket(t))}}, false},
 	} {
 		conn, ok := NewPacketConn(c.conn).(*ExtendedPacketConn)
 		if !ok {

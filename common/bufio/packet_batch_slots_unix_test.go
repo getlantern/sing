@@ -87,3 +87,49 @@ func TestNextSlotCount(t *testing.T) {
 		}
 	}
 }
+
+// Closing the socket while a reader waits returns every slot it holds.
+func TestBatchReadWaiterCloseReleasesSlots(t *testing.T) {
+	w, udp := batchReader(t)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		udp.Close()
+	}()
+	if _, _, err := w.WaitReadPackets(); err == nil {
+		t.Fatal("read on a closed socket succeeded")
+	}
+	if n := heldSlots(w); n != 0 {
+		t.Fatalf("holds %d slot buffers after the socket closed", n)
+	}
+}
+
+// After a read, the read vectors point at no buffer, so buffers released or
+// handed out aren't kept reachable through them; and once the socket goes
+// idle the next read offers batchStartSlots again.
+func TestBatchReadWaiterClearsVectorsAndResetsWhenIdle(t *testing.T) {
+	w, udp := batchReader(t)
+	sender, err := net.Dial("udp", udp.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	sender.Write([]byte("one"))
+	udp.SetReadDeadline(time.Now().Add(time.Second))
+	buffers, _, err := w.WaitReadPackets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range buffers {
+		b.Release()
+	}
+	for i := range w.iovecs {
+		if w.iovecs[i].Base != nil {
+			t.Fatalf("iovec %d still points at a buffer after the read", i)
+		}
+	}
+	udp.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	w.WaitReadPackets()
+	if w.slots != min(batchStartSlots, len(w.buffers)) {
+		t.Fatalf("after going idle the next read offers %d slots, want %d", w.slots, batchStartSlots)
+	}
+}
