@@ -90,8 +90,7 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 		n := w.slots
 		// The vectors point into the slots' buffers; cleared on the way
 		// out, they don't keep buffers released or handed out reachable.
-		defer clear(w.iovecs)
-		defer clear(w.msgvec)
+		defer clear(w.iovecs[:n])
 		fillSlots(w.buffers, n, w.options.NewPacketBuffer)
 		for i := 0; i < n; i++ {
 			buffer := w.buffers[i]
@@ -115,12 +114,12 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 				continue
 			case syscall.EAGAIN:
 				releaseSlotsFrom(w.buffers, min(n, batchIdleKeep))
-				w.slots = min(batchStartSlots, len(w.buffers))
+				w.slots = min(w.slots, batchStartSlots)
 				return false
 			default:
 				if errno == syscall.EWOULDBLOCK {
 					releaseSlotsFrom(w.buffers, min(n, batchIdleKeep))
-					w.slots = min(batchStartSlots, len(w.buffers))
+					w.slots = min(w.slots, batchStartSlots)
 					return false
 				}
 				w.readErr = os.NewSyscallError("recvmmsg", errno)
@@ -131,7 +130,7 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 			w.readErr = io.EOF
 		}
 		if w.readN > 0 {
-			w.slots = nextSlotCount(w.readN, len(w.buffers))
+			w.slots = nextSlotCount(w.readN, n, len(w.buffers))
 			// Slots beyond what the next read offers go back now, not
 			// held until then: the flow may go quiet after this burst.
 			releaseSlotsFrom(w.buffers, max(w.slots, w.readN))

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	E "github.com/sagernet/sing/common/exceptions"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -79,11 +80,12 @@ func TestBatchReadWaiterAdaptsSlots(t *testing.T) {
 }
 
 func TestNextSlotCount(t *testing.T) {
-	for _, c := range []struct{ read, limit, want int }{
-		{0, 64, 1}, {1, 64, 2}, {10, 64, 20}, {40, 64, 64}, {64, 64, 64}, {3, 4, 4},
+	for _, c := range []struct{ read, offered, limit, want int }{
+		{0, 8, 64, 1}, {1, 8, 64, 2}, {10, 32, 64, 20}, {40, 64, 64, 64},
+		{2, 2, 64, 8}, {8, 8, 64, 32}, {32, 32, 64, 64}, {3, 3, 4, 4},
 	} {
-		if got := nextSlotCount(c.read, c.limit); got != c.want {
-			t.Errorf("nextSlotCount(%d, %d) = %d, want %d", c.read, c.limit, got, c.want)
+		if got := nextSlotCount(c.read, c.offered, c.limit); got != c.want {
+			t.Errorf("nextSlotCount(%d, %d, %d) = %d, want %d", c.read, c.offered, c.limit, got, c.want)
 		}
 	}
 }
@@ -91,10 +93,15 @@ func TestNextSlotCount(t *testing.T) {
 // Closing the socket while a reader waits returns every slot it holds.
 func TestBatchReadWaiterCloseReleasesSlots(t *testing.T) {
 	w, udp := batchReader(t)
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		udp.Close()
-	}()
+	// A timed-out read first, so the reader holds slots when the socket
+	// closes.
+	udp.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	w.WaitReadPackets()
+	if heldSlots(w) == 0 {
+		t.Fatal("reader holds no slots to release")
+	}
+	udp.SetReadDeadline(time.Time{})
+	udp.Close()
 	if _, _, err := w.WaitReadPackets(); err == nil {
 		t.Fatal("read on a closed socket succeeded")
 	}
@@ -104,8 +111,8 @@ func TestBatchReadWaiterCloseReleasesSlots(t *testing.T) {
 }
 
 // After a read, the read vectors point at no buffer, so buffers released or
-// handed out aren't kept reachable through them; and once the socket goes
-// idle the next read offers batchStartSlots again.
+// handed out aren't kept reachable through them; and a sparse flow going
+// idle keeps offering a slot or two, not batchStartSlots.
 func TestBatchReadWaiterClearsVectorsAndResetsWhenIdle(t *testing.T) {
 	w, udp := batchReader(t)
 	sender, err := net.Dial("udp", udp.LocalAddr().String())
@@ -113,7 +120,9 @@ func TestBatchReadWaiterClearsVectorsAndResetsWhenIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sender.Close()
-	sender.Write([]byte("one"))
+	if _, err := sender.Write([]byte("one")); err != nil {
+		t.Fatal(err)
+	}
 	udp.SetReadDeadline(time.Now().Add(time.Second))
 	buffers, _, err := w.WaitReadPackets()
 	if err != nil {
@@ -128,8 +137,10 @@ func TestBatchReadWaiterClearsVectorsAndResetsWhenIdle(t *testing.T) {
 		}
 	}
 	udp.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	w.WaitReadPackets()
-	if w.slots != min(batchStartSlots, len(w.buffers)) {
-		t.Fatalf("after going idle the next read offers %d slots, want %d", w.slots, batchStartSlots)
+	if _, _, err := w.WaitReadPackets(); !E.IsTimeout(err) {
+		t.Fatalf("idle read: %v, want a timeout", err)
+	}
+	if w.slots != 2 {
+		t.Fatalf("after a one-packet read and an idle wait the next read offers %d slots, want 2", w.slots)
 	}
 }

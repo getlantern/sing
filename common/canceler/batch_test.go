@@ -18,6 +18,8 @@ type batchConn struct {
 	err     error
 }
 
+func (c *batchConn) Close() error { return nil }
+
 func (c *batchConn) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
 	c.batches++
 	buf.ReleaseMulti(buffers)
@@ -80,13 +82,15 @@ func TestTimerPacketConnPassesBatches(t *testing.T) {
 // alive, as packets written do.
 func TestTimerPacketConnBatchesKeepFlowAlive(t *testing.T) {
 	nd := &noDeadlineConn{}
-	ctx, conn := NewPacketConn(context.Background(), nd, time.Second)
+	ctx, conn := NewPacketConn(context.Background(), nd, 300*time.Millisecond)
 	t.Cleanup(func() { conn.Close() })
 	w, ok := bufio.CreatePacketBatchWriter(conn)
 	if !ok {
 		t.Fatal("batch writer not passed through")
 	}
-	for range 10 {
+	// Writing for well past the timeout: without the batches refreshing
+	// the timer, the flow would time out partway.
+	for range 20 {
 		if err := w.WritePacketBatch(one()); err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +111,11 @@ func TestTimeoutPacketConnTooBigActivity(t *testing.T) {
 		under := &batchConn{err: N.ErrPacketTooBig}
 		_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
 		tc := conn.(*TimeoutPacketConn)
-		w, _ := bufio.CreatePacketBatchWriter(conn)
+		t.Cleanup(func() { conn.Close() })
+		w, ok := bufio.CreatePacketBatchWriter(conn)
+		if !ok {
+			t.Fatal("batch writer not passed through")
+		}
 		var bufs []*buf.Buffer
 		var dests []M.Socksaddr
 		for range c.packets {
@@ -118,7 +126,7 @@ func TestTimeoutPacketConnTooBigActivity(t *testing.T) {
 		}
 		w.WritePacketBatch(bufs, dests)
 		if got := !tc.active.IsZero(); got != c.want {
-			t.Errorf("%d packets, all but one too big: active = %v, want %v", c.packets, got, c.want)
+			t.Errorf("%d packets, batch failed too big: active = %v, want %v", c.packets, got, c.want)
 		}
 	}
 }

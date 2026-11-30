@@ -7,10 +7,13 @@ import "github.com/sagernet/sing/common/buf"
 // waits, rather than a whole batch's worth.
 const batchIdleKeep = 4
 
-// batchStartSlots is how many slots a read offers after the socket has
-// been idle, whatever came before: a burst after sparse packets doesn't
-// start from one or two, and a packet after a burst doesn't take a full
-// batch of buffers.
+// batchStartSlots is how many slots a reader's first read offers, and the
+// most a read offers after the socket has been idle: a packet after a burst
+// doesn't take a full batch of buffers.
+//
+// A reader keeps up to batchIdleKeep slots while it waits; if the flow then
+// ends on a read deadline, they go to the GC rather than back to the pool,
+// as the copy loops drop a reader without releasing it.
 const batchStartSlots = 8
 
 // fillSlots readies buffers[:n] for a read, taking a buffer for each empty
@@ -38,9 +41,14 @@ func releaseSlotsFrom(buffers []*buf.Buffer, from int) {
 }
 
 // nextSlotCount is how many slots to offer the read after one that returned
-// read packets: twice that, so a burst can grow, within 1 and limit. A flow
-// reading a packet or two per wakeup offers a slot or two, rather than
-// taking a whole batch of buffers it then hands back.
-func nextSlotCount(read, limit int) int {
+// read packets of offered: four times that when it filled every slot, as
+// more of a burst is likely waiting, otherwise twice, within 1 and limit. A
+// flow reading a packet or two per wakeup offers a slot or two, rather than
+// taking a whole batch of buffers it then hands back, and a burst after it
+// reaches a full batch in a few reads.
+func nextSlotCount(read, offered, limit int) int {
+	if read >= offered {
+		return min(max(4*read, 1), limit)
+	}
 	return min(max(2*read, 1), limit)
 }
