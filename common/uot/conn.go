@@ -133,3 +133,30 @@ func (c *Conn) NeedAdditionalReadDeadline() bool {
 func (c *Conn) Upstream() any {
 	return c.Conn
 }
+
+// WritePacketBatch writes the packets, each framed as WritePacket frames
+// one, in a single vectorised write: one write to the stream for a burst,
+// rather than one per packet. It releases the buffers.
+func (c *Conn) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
+	c.writeAccess.Lock()
+	defer c.writeAccess.Unlock()
+	vec := make([]*buf.Buffer, 0, 2*len(buffers))
+	for i, buffer := range buffers {
+		headerLen := 2
+		if !c.isConnect {
+			headerLen += AddrParser.AddrPortLen(destinations[i])
+		}
+		header := buf.NewSize(headerLen)
+		if !c.isConnect {
+			if err := AddrParser.WriteAddrPort(header, destinations[i]); err != nil {
+				header.Release()
+				buf.ReleaseMulti(vec)
+				buf.ReleaseMulti(buffers[i:])
+				return err
+			}
+		}
+		common.Must(binary.Write(header, binary.BigEndian, uint16(buffer.Len())))
+		vec = append(vec, header, buffer)
+	}
+	return c.writer.WriteVectorised(vec)
+}
