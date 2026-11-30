@@ -94,7 +94,9 @@ type activeBatchWriter struct {
 }
 
 func (w *activeBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
-	err := w.writer.WritePacketBatch(buffers, destinations)
+	// A writer that reports each packet, as one pacing a batch does, keeps
+	// the connection active through a batch longer than its timeout.
+	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, w.active)
 	// A batch with a packet too big for the path still sent the rest, if
 	// there was a rest.
 	if err == nil || N.IsPacketTooBig(err) && len(buffers) > 1 {

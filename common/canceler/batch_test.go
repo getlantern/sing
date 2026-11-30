@@ -130,3 +130,58 @@ func TestTimeoutPacketConnTooBigActivity(t *testing.T) {
 		}
 	}
 }
+
+// progressConn takes batches slowly, reporting each packet as it goes.
+type progressConn struct {
+	batchConn
+	gap time.Duration
+}
+
+func (c *progressConn) WritePacketBatchProgress(buffers []*buf.Buffer, _ []M.Socksaddr, progress func()) error {
+	for _, b := range buffers {
+		time.Sleep(c.gap)
+		b.Release()
+		progress()
+	}
+	return nil
+}
+
+// A batch writer that reports each packet keeps the connection active
+// through a batch longer than the timeout, as packets written one by one
+// would.
+func TestTimeoutPacketConnBatchProgress(t *testing.T) {
+	under := &progressConn{gap: 20 * time.Millisecond}
+	_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
+	tc := conn.(*TimeoutPacketConn)
+	t.Cleanup(func() { conn.Close() })
+	w, ok := bufio.CreatePacketBatchWriter(conn)
+	if !ok {
+		t.Fatal("batch writer not passed through")
+	}
+	var seen []time.Time
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		for range 5 {
+			time.Sleep(25 * time.Millisecond)
+			tc.access.RLock()
+			seen = append(seen, tc.active)
+			tc.access.RUnlock()
+		}
+	}()
+	var bufs []*buf.Buffer
+	var dests []M.Socksaddr
+	for range 6 {
+		b := buf.New()
+		b.WriteString("x")
+		bufs = append(bufs, b)
+		dests = append(dests, M.Socksaddr{})
+	}
+	if err := w.WritePacketBatch(bufs, dests); err != nil {
+		t.Fatal(err)
+	}
+	<-sampled
+	if len(seen) < 2 || seen[0].IsZero() || !seen[len(seen)-1].After(seen[0]) {
+		t.Fatalf("activity wasn't refreshed during the batch: %v", seen)
+	}
+}
