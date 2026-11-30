@@ -34,11 +34,13 @@ type msghdrX struct {
 }
 
 type syscallPacketBatchReadWaiter struct {
-	rawConn      syscall.RawConn
-	connected    bool
-	destination  M.Socksaddr
-	readErr      error
-	readN        int
+	rawConn     syscall.RawConn
+	connected   bool
+	destination M.Socksaddr
+	readErr     error
+	readN       int
+	// slots is how many slots the next read offers (see nextSlotCount).
+	slots        int
 	readFunc     func(fd uintptr) (done bool)
 	buffers      []*buf.Buffer
 	destinations []M.Socksaddr
@@ -79,7 +81,9 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 		options.BatchSize = DefaultPacketReadBatchSize
 	}
 	w.options = options
+	releaseSlotsFrom(w.buffers, 0)
 	w.buffers = make([]*buf.Buffer, options.BatchSize)
+	w.slots = min(8, options.BatchSize)
 	if !w.connected {
 		w.destinations = make([]M.Socksaddr, options.BatchSize)
 		w.names = make([]unix.RawSockaddrAny, options.BatchSize)
@@ -87,12 +91,10 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 	w.iovecs = make([]unix.Iovec, options.BatchSize)
 	w.msgvec = make([]msghdrX, options.BatchSize)
 	w.readFunc = func(fd uintptr) (done bool) {
-		for i := range w.msgvec {
+		n := w.slots
+		fillSlots(w.buffers, n, w.options.NewPacketBuffer)
+		for i := 0; i < n; i++ {
 			buffer := w.buffers[i]
-			if buffer == nil {
-				buffer = w.options.NewPacketBuffer()
-				w.buffers[i] = buffer
-			}
 			w.iovecs[i] = buffer.Iovec(buffer.FreeLen())
 			w.msgvec[i] = msghdrX{
 				iov:    &w.iovecs[i],
@@ -106,16 +108,18 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 		}
 		for {
 			var errno syscall.Errno
-			w.readN, errno = recvmsgX(int(fd), w.msgvec, 0)
+			w.readN, errno = recvmsgX(int(fd), w.msgvec[:n], 0)
 			switch errno {
 			case 0:
 				w.readErr = nil
 			case syscall.EINTR:
 				continue
 			case syscall.EAGAIN:
+				releaseSlotsFrom(w.buffers, min(n, batchIdleKeep))
 				return false
 			default:
 				if errno == syscall.EWOULDBLOCK {
+					releaseSlotsFrom(w.buffers, min(n, batchIdleKeep))
 					return false
 				}
 				w.readErr = os.NewSyscallError("recvmsg_x", errno)
@@ -124,6 +128,12 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 		}
 		if w.readN == 0 && w.readErr == nil {
 			w.readErr = io.EOF
+		}
+		if w.readN > 0 {
+			w.slots = nextSlotCount(w.readN, len(w.buffers))
+			// Slots beyond what the next read offers go back now, not
+			// held until then: the flow may go quiet after this burst.
+			releaseSlotsFrom(w.buffers, max(w.slots, w.readN))
 		}
 		for i := 0; i < w.readN; i++ {
 			buffer := w.buffers[i]

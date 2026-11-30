@@ -257,11 +257,13 @@ func (w *ExtendedPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWai
 		if u, ok := x.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
 			return nil, false
 		}
-		u, ok := x.(common.WithUpstream)
-		if !ok {
+		if u, ok := x.(N.WithUpstreamReader); ok {
+			x = u.UpstreamReader()
+		} else if u, ok := x.(common.WithUpstream); ok {
+			x = u.Upstream()
+		} else {
 			return nil, false
 		}
-		x = u.Upstream()
 	}
 	return nil, false
 }

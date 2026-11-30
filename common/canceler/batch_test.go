@@ -54,6 +54,7 @@ func TestTimeoutPacketConnPassesBatches(t *testing.T) {
 type noDeadlineConn struct{ batchConn }
 
 func (*noDeadlineConn) SetReadDeadline(time.Time) error { return errors.New("no deadlines") }
+func (*noDeadlineConn) Close() error                    { return nil }
 
 func TestTimerPacketConnPassesBatches(t *testing.T) {
 	nd := &noDeadlineConn{}
@@ -71,5 +72,26 @@ func TestTimerPacketConnPassesBatches(t *testing.T) {
 	}
 	if under.batches != 1 {
 		t.Fatalf("%d batches beneath, want 1", under.batches)
+	}
+}
+
+// Batches written more often than the timeout keep a TimerPacketConn's flow
+// alive, as packets written do.
+func TestTimerPacketConnBatchesKeepFlowAlive(t *testing.T) {
+	nd := &noDeadlineConn{}
+	ctx, conn := NewPacketConn(context.Background(), nd, 200*time.Millisecond)
+	t.Cleanup(func() { conn.Close() })
+	w, ok := bufio.CreatePacketBatchWriter(conn)
+	if !ok {
+		t.Fatal("batch writer not passed through")
+	}
+	for range 10 {
+		if err := w.WritePacketBatch(one()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("a flow writing batches timed out")
 	}
 }

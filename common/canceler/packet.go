@@ -95,7 +95,8 @@ type activeBatchWriter struct {
 
 func (w *activeBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
 	err := w.writer.WritePacketBatch(buffers, destinations)
-	if err == nil {
+	// A batch with a packet too big for the path still sent the rest.
+	if err == nil || N.IsPacketTooBig(err) {
 		w.active()
 	}
 	return err

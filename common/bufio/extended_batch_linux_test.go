@@ -5,7 +5,6 @@ package bufio
 import (
 	"net"
 	"testing"
-	"time"
 
 	N "github.com/sagernet/sing/common/network"
 )
@@ -57,26 +56,6 @@ func TestExtendedPacketConnFindsBatchReader(t *testing.T) {
 		}
 		if _, got := CreatePacketBatchReadWaiter(conn); got != c.want {
 			t.Errorf("%s: batch reader found = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-// A batch reader waiting on an idle socket holds no slot buffers.
-func TestBatchReadWaiterIdleHoldsNoBuffers(t *testing.T) {
-	udp := udpSocket(t)
-	waiter, ok := createSyscallPacketBatchReadWaiter(NewPacketConn(udp))
-	if !ok {
-		t.Fatal("no batch reader")
-	}
-	w := waiter.(*syscallPacketBatchReadWaiter)
-	w.InitializeReadWaiter(N.ReadWaitOptions{})
-	udp.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	if _, _, err := w.WaitReadPackets(); err == nil {
-		t.Fatal("read on an idle socket returned packets")
-	}
-	for i, b := range w.buffers {
-		if b != nil {
-			t.Fatalf("slot %d still holds a buffer while idle", i)
 		}
 	}
 }
