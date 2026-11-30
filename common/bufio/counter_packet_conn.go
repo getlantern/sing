@@ -84,6 +84,10 @@ type counterPacketBatchWriter struct {
 }
 
 func (w *counterPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
+	return w.WritePacketBatchProgress(buffers, destinations, nil)
+}
+
+func (w *counterPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, destinations []M.Socksaddr, progress func()) error {
 	if len(buffers) == 0 || len(buffers) != len(destinations) {
 		buf.ReleaseMulti(buffers)
 		return os.ErrInvalid
@@ -92,7 +96,7 @@ func (w *counterPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, desti
 	for index, buffer := range buffers {
 		dataLens[index] = int64(buffer.Len())
 	}
-	err := w.writer.WritePacketBatch(buffers, destinations)
+	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, progress)
 	if err != nil {
 		return err
 	}

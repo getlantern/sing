@@ -81,7 +81,20 @@ type natPacketBatchWriter struct {
 }
 
 func (w *natPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
-	err := w.writer.WritePacketBatch(buffers, destinations)
+	return w.WritePacketBatchProgress(buffers, destinations, nil)
+}
+
+// WritePacketBatchProgress refreshes the mapping after each packet a pacing
+// writer beneath reports, as well as after the batch, so a batch longer
+// than the mapping's timeout doesn't let it expire mid-batch.
+func (w *natPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, destinations []M.Socksaddr, progress func()) error {
+	refresh := func() {
+		w.conn.cache.GetAndRefresh(w.conn.localAddr.AddrPort())
+		if progress != nil {
+			progress()
+		}
+	}
+	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, refresh)
 	if err == nil {
 		w.conn.cache.GetAndRefresh(w.conn.localAddr.AddrPort())
 	}
