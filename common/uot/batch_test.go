@@ -2,7 +2,9 @@ package uot
 
 import (
 	"bytes"
+	"errors"
 	"net"
+	"os"
 	"testing"
 
 	"github.com/sagernet/sing/common/buf"
@@ -80,5 +82,53 @@ func TestWritePacketBatchRoundTrip(t *testing.T) {
 	}
 	if err := <-errc; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A batch larger than batchWriteLimit goes out in several writes, none over
+// the limit, together framed as the packets one by one.
+func TestWritePacketBatchSplitsLargeBatches(t *testing.T) {
+	dest := M.ParseSocksaddr("1.2.3.4:443")
+	var buffers []*buf.Buffer
+	var dests []M.Socksaddr
+	single := &recordConn{}
+	singleConn := NewConn(single, Request{})
+	for range 64 {
+		payload := string(bytes.Repeat([]byte{'x'}, 1400))
+		singleConn.WritePacket(packet(payload), dest)
+		buffers = append(buffers, packet(payload))
+		dests = append(dests, dest)
+	}
+	batch := &recordConn{}
+	if err := NewConn(batch, Request{}).WritePacketBatch(buffers, dests); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.writes) < 2 {
+		t.Fatalf("a %d-byte batch went out in %d write", len(bytes.Join(single.writes, nil)), len(batch.writes))
+	}
+	for i, w := range batch.writes {
+		if len(w) > batchWriteLimit {
+			t.Fatalf("write %d is %d bytes, over %d", i, len(w), batchWriteLimit)
+		}
+	}
+	if !bytes.Equal(bytes.Join(batch.writes, nil), bytes.Join(single.writes, nil)) {
+		t.Fatal("split batch isn't framed as the packets one by one")
+	}
+}
+
+// Mismatched buffers and destinations fail without writing; an empty batch
+// writes nothing.
+func TestWritePacketBatchValidates(t *testing.T) {
+	c := &recordConn{}
+	conn := NewConn(c, Request{})
+	err := conn.WritePacketBatch([]*buf.Buffer{packet("a"), packet("b")}, []M.Socksaddr{M.ParseSocksaddr("1.2.3.4:53")})
+	if !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("mismatched batch: %v, want os.ErrInvalid", err)
+	}
+	if err := conn.WritePacketBatch(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.writes) != 0 {
+		t.Fatalf("%d writes, want none", len(c.writes))
 	}
 }

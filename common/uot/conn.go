@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
 	"sync"
 
 	"github.com/sagernet/sing/common"
@@ -135,16 +136,32 @@ func (c *Conn) Upstream() any {
 }
 
 // WritePacketBatch writes the packets, each framed as WritePacket frames
-// one, in a single vectorised write: one write to the stream for a burst,
-// rather than one per packet. It releases the buffers.
+// one, in as few writes as fit batchWriteLimit: a burst goes down the
+// stream in one write or a few rather than one per packet. It releases the
+// buffers.
 func (c *Conn) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
+	if len(buffers) == 0 {
+		return nil
+	}
+	if len(destinations) != len(buffers) {
+		buf.ReleaseMulti(buffers)
+		return os.ErrInvalid
+	}
 	c.writeAccess.Lock()
 	defer c.writeAccess.Unlock()
 	vec := make([]*buf.Buffer, 0, 2*len(buffers))
+	size := 0
 	for i, buffer := range buffers {
 		headerLen := 2
 		if !c.isConnect {
 			headerLen += AddrParser.AddrPortLen(destinations[i])
+		}
+		if len(vec) > 0 && size+headerLen+buffer.Len() > batchWriteLimit {
+			if err := c.writer.WriteVectorised(vec); err != nil {
+				buf.ReleaseMulti(buffers[i:])
+				return err
+			}
+			vec, size = vec[:0], 0
 		}
 		header := buf.NewSize(headerLen)
 		if !c.isConnect {
@@ -157,6 +174,12 @@ func (c *Conn) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksadd
 		}
 		common.Must(binary.Write(header, binary.BigEndian, uint16(buffer.Len())))
 		vec = append(vec, header, buffer)
+		size += headerLen + buffer.Len()
 	}
 	return c.writer.WriteVectorised(vec)
 }
+
+// batchWriteLimit bounds one write of a batch: over a conn that isn't a
+// vectorised writer, a larger vector is copied into a buffer allocated for
+// it rather than a pooled one.
+const batchWriteLimit = 65535
