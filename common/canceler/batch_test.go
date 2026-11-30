@@ -1,0 +1,75 @@
+package canceler
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+)
+
+type batchConn struct {
+	N.PacketConn
+	batches int
+}
+
+func (c *batchConn) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
+	c.batches++
+	buf.ReleaseMulti(buffers)
+	return nil
+}
+
+func one() ([]*buf.Buffer, []M.Socksaddr) {
+	b := buf.New()
+	b.WriteString("payload")
+	return []*buf.Buffer{b}, []M.Socksaddr{{}}
+}
+
+// The timeout wrappers pass batch writes through, and a batch written keeps
+// the connection active as a packet written does.
+func TestTimeoutPacketConnPassesBatches(t *testing.T) {
+	under := &batchConn{}
+	_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
+	w, ok := bufio.CreatePacketBatchWriter(conn)
+	if !ok {
+		t.Fatal("batch writer not passed through")
+	}
+	before := time.Now()
+	if err := w.WritePacketBatch(one()); err != nil {
+		t.Fatal(err)
+	}
+	if under.batches != 1 {
+		t.Fatalf("%d batches beneath, want 1", under.batches)
+	}
+	if active := conn.(*TimeoutPacketConn).active; active.Before(before) {
+		t.Fatal("a batch written didn't mark the connection active")
+	}
+}
+
+// noDeadlineConn takes no read deadline, so NewPacketConn gives it a timer.
+type noDeadlineConn struct{ batchConn }
+
+func (*noDeadlineConn) SetReadDeadline(time.Time) error { return errors.New("no deadlines") }
+
+func TestTimerPacketConnPassesBatches(t *testing.T) {
+	nd := &noDeadlineConn{}
+	under := &nd.batchConn
+	_, conn := NewPacketConn(context.Background(), nd, time.Minute)
+	if _, ok := conn.(*TimerPacketConn); !ok {
+		t.Fatalf("got %T, want *TimerPacketConn", conn)
+	}
+	w, ok := bufio.CreatePacketBatchWriter(conn)
+	if !ok {
+		t.Fatal("batch writer not passed through")
+	}
+	if err := w.WritePacketBatch(one()); err != nil {
+		t.Fatal(err)
+	}
+	if under.batches != 1 {
+		t.Fatalf("%d batches beneath, want 1", under.batches)
+	}
+}

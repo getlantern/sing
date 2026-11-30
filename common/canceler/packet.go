@@ -6,6 +6,7 @@ import (
 
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -73,4 +74,29 @@ func (c *TimerPacketConn) Close() error {
 
 func (c *TimerPacketConn) Upstream() any {
 	return c.PacketConn
+}
+
+// CreatePacketBatchWriter passes batch writes through to the connection
+// beneath, when it takes them, updating the timer after each batch
+// written, as WritePacket does after each packet.
+func (c *TimerPacketConn) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
+	writer, ok := bufio.CreatePacketBatchWriter(c.PacketConn)
+	if !ok {
+		return nil, false
+	}
+	return &activeBatchWriter{writer: writer, active: func() { c.instance.Update() }}, true
+}
+
+// activeBatchWriter writes batches, calling active after each one written.
+type activeBatchWriter struct {
+	writer N.PacketBatchWriter
+	active func()
+}
+
+func (w *activeBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
+	err := w.writer.WritePacketBatch(buffers, destinations)
+	if err == nil {
+		w.active()
+	}
+	return err
 }

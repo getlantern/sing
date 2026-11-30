@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -96,4 +97,15 @@ func (c *TimeoutPacketConn) Close() error {
 
 func (c *TimeoutPacketConn) Upstream() any {
 	return c.PacketConn
+}
+
+// CreatePacketBatchWriter passes batch writes through to the connection
+// beneath, when it takes them, marking the connection active after each
+// batch written, as WritePacket does after each packet.
+func (c *TimeoutPacketConn) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
+	writer, ok := bufio.CreatePacketBatchWriter(c.PacketConn)
+	if !ok {
+		return nil, false
+	}
+	return &activeBatchWriter{writer: writer, active: c.updateActive}, true
 }
