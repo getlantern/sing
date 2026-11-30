@@ -243,20 +243,23 @@ func NewExtendedConn(conn net.Conn) N.ExtendedConn {
 	}
 }
 
-// CreatePacketBatchReadWaiter finds a batch reader beneath the adapter, such
-// as the UDP socket's recvmmsg, walking past wrappers that only track the
-// connection's lifetime.
+// CreatePacketBatchReadWaiter finds a batch reader beneath the adapter,
+// such as the UDP socket's recvmmsg. It goes down only through layers that
+// declare ReaderReplaceable, as wrappers that only track the connection's
+// lifetime do, and the first packet reader it reaches decides: one that
+// takes no batches ends the search rather than being skipped.
 func (w *ExtendedPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWaiter, bool) {
 	var x any = w.PacketConn
 	for i := 0; x != nil && i < 8; i++ {
-		if r, ok := x.(N.PacketReader); ok {
-			if waiter, ok := CreatePacketBatchReadWaiter(r); ok {
-				return waiter, true
-			}
+		if reader, ok := x.(N.PacketReader); ok {
+			return CreatePacketBatchReadWaiter(reader)
+		}
+		if u, ok := x.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
+			return nil, false
 		}
 		u, ok := x.(common.WithUpstream)
 		if !ok {
-			break
+			return nil, false
 		}
 		x = u.Upstream()
 	}

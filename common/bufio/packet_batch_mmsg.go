@@ -108,9 +108,11 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 			case syscall.EINTR:
 				continue
 			case syscall.EAGAIN:
+				w.releaseSlots()
 				return false
 			default:
 				if errno == syscall.EWOULDBLOCK {
+					w.releaseSlots()
 					return false
 				}
 				w.readErr = os.NewSyscallError("recvmmsg", errno)
@@ -131,6 +133,18 @@ func (w *syscallPacketBatchReadWaiter) InitializeReadWaiter(options N.ReadWaitOp
 		return true
 	}
 	return false
+}
+
+// releaseSlots returns the slots' buffers to the pool while the socket has
+// nothing to read, so an idle flow holds none; the next read takes them
+// again.
+func (w *syscallPacketBatchReadWaiter) releaseSlots() {
+	for i, buffer := range w.buffers {
+		if buffer != nil {
+			buffer.Release()
+			w.buffers[i] = nil
+		}
+	}
 }
 
 func (w *syscallPacketBatchReadWaiter) WaitReadPackets() (buffers []*buf.Buffer, destinations []M.Socksaddr, err error) {
