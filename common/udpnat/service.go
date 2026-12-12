@@ -164,6 +164,7 @@ type conn struct {
 	source          N.PacketWriter
 	readDeadline    pipe.Deadline
 	readWaitOptions N.ReadWaitOptions
+	readErr         error
 	refresh         func()
 }
 
