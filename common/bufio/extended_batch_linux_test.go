@@ -192,3 +192,33 @@ func TestExtendedPacketConnBatchesOnlyPlainSockets(t *testing.T) {
 		}
 	}
 }
+
+// The generic batch creators don't take recvmmsg or sendmmsg past a conn
+// that only exposes its socket, but still find them on the socket and its
+// adapter, and past a wrapper that declares its packets replaceable.
+func TestBatchCreatorsUseOnlyPlainSockets(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		conn any
+		want bool
+	}{
+		{"socket-exposing conn", &rewritingConn{rawUDPSocket(t)}, false},
+		{"socket adapter", NewPacketConn(rawUDPSocket(t)), true},
+		{"replaceable wrapper over a raw socket", &lifetimeConn{rawUDPSocket(t)}, true},
+	} {
+		if _, got := createSyscallPacketBatchWriter(c.conn); got != c.want {
+			t.Errorf("%s: sendmmsg writer = %v, want %v", c.name, got, c.want)
+		}
+		if _, got := createSyscallPacketBatchReadWaiter(c.conn); got != c.want {
+			t.Errorf("%s: recvmmsg reader = %v, want %v", c.name, got, c.want)
+		}
+		if writer, ok := c.conn.(N.PacketWriter); ok && c.name == "socket-exposing conn" {
+			if _, got := CreatePacketBatchWriter(writer); got {
+				t.Errorf("%s: CreatePacketBatchWriter bypassed its writes", c.name)
+			}
+			if _, got := CreatePacketBatchReadWaiter(c.conn.(N.PacketReader)); got {
+				t.Errorf("%s: CreatePacketBatchReadWaiter bypassed its reads", c.name)
+			}
+		}
+	}
+}

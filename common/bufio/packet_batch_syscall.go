@@ -3,9 +3,10 @@
 package bufio
 
 import (
-	"io"
+	"net"
 	"syscall"
 
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -13,30 +14,66 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// syscallPacketBatchRawConnForRead is the UDP socket that reader reads
+// straight from, which recvmmsg may read in its place: reader is the socket
+// or bufio's adapter of it, offers its raw conn for reads, or declares its
+// reads replaceable and wraps such a reader. A reader that only exposes a
+// socket, as one embedding a *net.UDPConn does, may filter or transform
+// what it reads, so it isn't bypassed.
 func syscallPacketBatchRawConnForRead(reader any) syscall.RawConn {
-	if syscallConn, isSyscallConn := reader.(syscall.Conn); isSyscallConn {
-		rawConn, err := syscallConn.SyscallConn()
-		if err == nil {
-			return rawConn
-		}
-	}
-	if ioReader, isReader := reader.(io.Reader); isReader {
-		_, rawConn := N.SyscallConnForRead(ioReader)
-		return rawConn
-	}
-	return nil
+	return syscallPacketBatchRawConn(reader, true)
 }
 
+// syscallPacketBatchRawConnForWrite is the UDP socket that writer writes
+// straight to, found as syscallPacketBatchRawConnForRead finds a reader's.
 func syscallPacketBatchRawConnForWrite(writer any) syscall.RawConn {
-	if syscallConn, isSyscallConn := writer.(syscall.Conn); isSyscallConn {
-		rawConn, err := syscallConn.SyscallConn()
-		if err == nil {
+	return syscallPacketBatchRawConn(writer, false)
+}
+
+func syscallPacketBatchRawConn(x any, read bool) syscall.RawConn {
+	for i := 0; x != nil && i < 8; i++ {
+		var udpConn *net.UDPConn
+		switch c := x.(type) {
+		case *net.UDPConn:
+			udpConn = c
+		case *ExtendedUDPConn:
+			udpConn = c.UDPConn
+		}
+		if udpConn != nil {
+			rawConn, err := udpConn.SyscallConn()
+			if err != nil {
+				return nil
+			}
 			return rawConn
 		}
-	}
-	if ioWriter, isWriter := writer.(io.Writer); isWriter {
-		_, rawConn := N.SyscallConnForWrite(ioWriter)
-		return rawConn
+		if read {
+			if c, ok := x.(N.SyscallReader); ok {
+				return c.SyscallConnForRead()
+			}
+			if u, ok := x.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
+				return nil
+			}
+			if u, ok := x.(N.WithUpstreamReader); ok {
+				x = u.UpstreamReader()
+				continue
+			}
+		} else {
+			if c, ok := x.(N.SyscallWriter); ok {
+				return c.SyscallConnForWrite()
+			}
+			if u, ok := x.(N.WriterWithUpstream); !ok || !u.WriterReplaceable() {
+				return nil
+			}
+			if u, ok := x.(N.WithUpstreamWriter); ok {
+				x = u.UpstreamWriter()
+				continue
+			}
+		}
+		if u, ok := x.(common.WithUpstream); ok {
+			x = u.Upstream()
+			continue
+		}
+		return nil
 	}
 	return nil
 }
