@@ -19,6 +19,7 @@ func AddrPortToRawSockaddr(addrPort netip.AddrPort, forceInet6 bool) (name unsaf
 		var sa unix.RawSockaddrInet6
 		sa.Family = unix.AF_INET6
 		sa.Addr = addrPort.Addr().As16()
+		sa.Scope_id = zoneScopeID(addrPort.Addr().Zone())
 		binary.BigEndian.PutUint16((*[2]byte)(unsafe.Pointer(&sa.Port))[:], addrPort.Port())
 		return unsafe.Pointer(&sa), unix.SizeofSockaddrInet6
 	}
