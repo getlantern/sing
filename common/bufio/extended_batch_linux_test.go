@@ -147,3 +147,48 @@ func TestExtendedPacketConnFindsBatchWriter(t *testing.T) {
 		}
 	}
 }
+
+// rewritingConn is a packet conn that rewrites what it writes and filters
+// what it reads, and also exposes its UDP socket, as a struct embedding one
+// does.
+type rewritingConn struct{ *net.UDPConn }
+
+func (c *rewritingConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
+	panic("unused")
+}
+
+func (c *rewritingConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	defer buffer.Release()
+	_, err := c.WriteToUDPAddrPort(append([]byte("rewritten "), buffer.Bytes()...), destination.AddrPort())
+	return err
+}
+
+func rawUDPSocket(t *testing.T) *net.UDPConn {
+	t.Helper()
+	return udpSocket(t).(*net.UDPConn)
+}
+
+// A packet conn that exposes its socket but doesn't offer batches itself
+// isn't bypassed by recvmmsg or sendmmsg beneath a replaceable wrapper, and
+// a replaceable wrapper straight over a UDP socket reaches both.
+func TestExtendedPacketConnBatchesOnlyPlainSockets(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		conn net.PacketConn
+		want bool
+	}{
+		{"socket-exposing conn", &lifetimeConn{&rewritingConn{rawUDPSocket(t)}}, false},
+		{"raw socket", &lifetimeConn{rawUDPSocket(t)}, true},
+	} {
+		conn, ok := NewPacketConn(c.conn).(*ExtendedPacketConn)
+		if !ok {
+			t.Fatalf("%s: not an ExtendedPacketConn", c.name)
+		}
+		if _, got := CreatePacketBatchWriter(conn); got != c.want {
+			t.Errorf("%s: batch writer found = %v, want %v", c.name, got, c.want)
+		}
+		if _, got := CreatePacketBatchReadWaiter(conn); got != c.want {
+			t.Errorf("%s: batch reader found = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
