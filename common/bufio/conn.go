@@ -267,3 +267,27 @@ func (w *ExtendedPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWai
 	}
 	return nil, false
 }
+
+// CreatePacketBatchWriter finds a batch writer beneath the adapter, such as
+// the UDP socket's sendmmsg, as CreatePacketBatchReadWaiter finds a batch
+// reader: only through layers that declare WriterReplaceable, with the
+// first packet writer it reaches deciding.
+func (w *ExtendedPacketConn) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
+	var x any = w.PacketConn
+	for i := 0; x != nil && i < 8; i++ {
+		if writer, ok := x.(N.PacketWriter); ok {
+			return CreatePacketBatchWriter(writer)
+		}
+		if u, ok := x.(N.WriterWithUpstream); !ok || !u.WriterReplaceable() {
+			return nil, false
+		}
+		if u, ok := x.(N.WithUpstreamWriter); ok {
+			x = u.UpstreamWriter()
+		} else if u, ok := x.(common.WithUpstream); ok {
+			x = u.Upstream()
+		} else {
+			return nil, false
+		}
+	}
+	return nil, false
+}

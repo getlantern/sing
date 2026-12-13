@@ -5,7 +5,10 @@ package bufio
 import (
 	"net"
 	"testing"
+	"time"
 
+	"github.com/sagernet/sing/common/buf"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -68,6 +71,79 @@ func TestExtendedPacketConnFindsBatchReader(t *testing.T) {
 		}
 		if _, got := CreatePacketBatchReadWaiter(conn); got != c.want {
 			t.Errorf("%s: batch reader found = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func (c *lifetimeConn) WriterReplaceable() bool { return true }
+
+// noBatchWriter is a packet writer beneath which there is a UDP socket, but
+// which takes no batches itself.
+type noBatchWriter struct{ N.NetPacketConn }
+
+func (c *noBatchWriter) Upstream() any { return c.NetPacketConn }
+
+// writerSplitConn sends writes to one layer, a writer that takes no
+// batches, and everything else to a UDP socket: UpstreamWriter decides.
+type writerSplitConn struct {
+	net.PacketConn
+	writer N.PacketWriter
+}
+
+func (c *writerSplitConn) Upstream() any           { return c.PacketConn }
+func (c *writerSplitConn) UpstreamWriter() any     { return c.writer }
+func (c *writerSplitConn) WriterReplaceable() bool { return true }
+
+// An ExtendedPacketConn finds the socket's batch writer beneath a wrapper
+// that declares its writes replaceable, but not beneath one that doesn't,
+// nor past a packet writer that takes no batches; and the writer it finds
+// sends what it is given.
+func TestExtendedPacketConnFindsBatchWriter(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		conn net.PacketConn
+		want bool
+	}{
+		{"replaceable wrapper", &lifetimeConn{NewPacketConn(udpSocket(t))}, true},
+		{"opaque wrapper", &opaqueConn{NewPacketConn(udpSocket(t))}, false},
+		{"writer without batches", &lifetimeConn{&noBatchWriter{NewPacketConn(udpSocket(t))}}, false},
+		{"upstream writer decides", &writerSplitConn{PacketConn: NewPacketConn(udpSocket(t)), writer: &noBatchWriter{NewPacketConn(udpSocket(t))}}, false},
+	} {
+		conn, ok := NewPacketConn(c.conn).(*ExtendedPacketConn)
+		if !ok {
+			t.Fatalf("%s: not an ExtendedPacketConn", c.name)
+		}
+		if _, got := CreatePacketBatchWriter(conn); got != c.want {
+			t.Errorf("%s: batch writer found = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	receiver := udpSocket(t)
+	conn := NewPacketConn(&lifetimeConn{NewPacketConn(udpSocket(t))}).(*ExtendedPacketConn)
+	writer, ok := CreatePacketBatchWriter(conn)
+	if !ok {
+		t.Fatal("no batch writer")
+	}
+	destination := M.SocksaddrFromNet(receiver.LocalAddr())
+	payloads := []string{"one", "two", "three"}
+	buffers := make([]*buf.Buffer, len(payloads))
+	destinations := make([]M.Socksaddr, len(payloads))
+	for i, p := range payloads {
+		buffers[i] = buf.As([]byte(p)).ToOwned()
+		destinations[i] = destination
+	}
+	if err := writer.WritePacketBatch(buffers, destinations); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 64)
+	for _, want := range payloads {
+		_ = receiver.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, _, err := receiver.ReadFrom(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b[:n]) != want {
+			t.Fatalf("read %q, want %q", b[:n], want)
 		}
 	}
 }
