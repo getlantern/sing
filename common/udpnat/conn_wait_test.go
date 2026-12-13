@@ -413,3 +413,27 @@ func TestConnBatchWriterRefreshesOnProgress(t *testing.T) {
 		}
 	}
 }
+
+// Once the read deadline has passed, a batch read takes no more of a queued
+// burst than the one packet it may already be returning, and the rest stay
+// queued for a read after the deadline is rearmed.
+func TestConnBatchReadStopsAtDeadline(t *testing.T) {
+	t.Parallel()
+	const burst = 4
+	for range 64 {
+		c := newTestConn(nil, 8)
+		c.InitializeReadWaiter(N.ReadWaitOptions{BatchSize: 8})
+		for range burst {
+			queue(c, "queued", M.ParseSocksaddr("1.1.1.1:53"))
+		}
+		c.SetReadDeadline(time.Now().Add(-time.Second))
+		buffers, _, err := c.WaitReadPackets()
+		buf.ReleaseMulti(buffers)
+		if err == nil && len(buffers) > 1 {
+			t.Fatalf("read %d packets past the deadline", len(buffers))
+		}
+		if left := len(c.data); left != burst-len(buffers) {
+			t.Fatalf("%d packets left queued, want %d", left, burst-len(buffers))
+		}
+	}
+}

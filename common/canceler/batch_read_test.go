@@ -23,6 +23,14 @@ type batchReadConn struct {
 	access   sync.Mutex
 	deadline time.Time
 	timeouts int
+	options  *N.ReadWaitOptions
+	needCopy bool
+}
+
+func (c *batchReadConn) initializedOptions() *N.ReadWaitOptions {
+	c.access.Lock()
+	defer c.access.Unlock()
+	return c.options
 }
 
 func (c *batchReadConn) timeoutCount() int {
@@ -53,7 +61,14 @@ func (c *batchReadConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWaiter, 
 	return c, true
 }
 
-func (c *batchReadConn) InitializeReadWaiter(N.ReadWaitOptions) bool { return false }
+// InitializeReadWaiter records the options; reads fail until it is called,
+// as a syscall waiter's do.
+func (c *batchReadConn) InitializeReadWaiter(options N.ReadWaitOptions) bool {
+	c.access.Lock()
+	defer c.access.Unlock()
+	c.options = &options
+	return c.needCopy
+}
 
 func (c *batchReadConn) WaitReadPacket() (*buf.Buffer, M.Socksaddr, error) {
 	buffers, _, err := c.WaitReadPackets()
@@ -67,7 +82,11 @@ func (c *batchReadConn) WaitReadPacket() (*buf.Buffer, M.Socksaddr, error) {
 func (c *batchReadConn) WaitReadPackets() ([]*buf.Buffer, []M.Socksaddr, error) {
 	c.access.Lock()
 	d := c.deadline
+	initialized := c.options != nil
 	c.access.Unlock()
+	if !initialized {
+		return nil, nil, os.ErrInvalid
+	}
 	var expired <-chan time.Time
 	if !d.IsZero() {
 		expired = time.After(time.Until(d))
@@ -191,6 +210,7 @@ func TestTimerPacketConnPassesBatchReads(t *testing.T) {
 	if !ok {
 		t.Fatal("batch read waiter not passed through")
 	}
+	r.InitializeReadWaiter(N.ReadWaitOptions{BatchSize: 8})
 	for range 8 {
 		time.Sleep(timeout / 3)
 		under.batches <- 2
@@ -213,11 +233,58 @@ func TestTimerPacketConnPassesBatchReads(t *testing.T) {
 // on reads through it.
 func TestTimeoutPacketConnWaitersRespectDeadlineWrapper(t *testing.T) {
 	t.Parallel()
-	_, conn := NewTimeoutPacketConn(context.Background(), deadline.NewPacketConn(newBatchReadConn()), time.Minute)
-	if _, ok := bufio.CreatePacketBatchReadWaiter(conn); ok {
+	// Each probe gets its own wrappers: one whose deadline is already
+	// installed proves nothing about the other.
+	probe := func() N.PacketConn {
+		inner := deadline.NewPacketConn(newBatchReadConn())
+		if !inner.(N.ReaderWithUpstream).ReaderReplaceable() {
+			t.Fatal("a fresh deadline wrapper isn't replaceable: the probe can't tell")
+		}
+		_, conn := NewTimeoutPacketConn(context.Background(), inner, time.Minute)
+		return conn
+	}
+	if _, ok := bufio.CreatePacketBatchReadWaiter(probe()); ok {
 		t.Error("batch read waiter resolved beneath the deadline wrapper")
 	}
-	if _, ok := bufio.CreatePacketReadWaiter(conn); ok {
+	if _, ok := bufio.CreatePacketReadWaiter(probe()); ok {
 		t.Error("read waiter resolved beneath the deadline wrapper")
+	}
+}
+
+// Both wrappers hand the read options to the waiter beneath, which won't
+// read until it has them, and return its answer on whether reads need a
+// copy.
+func TestTimeoutWrappersForwardReadWaitOptions(t *testing.T) {
+	t.Parallel()
+	options := N.ReadWaitOptions{BatchSize: 16, FrontHeadroom: 40, RearHeadroom: 16, MTU: 1400}
+	wrappers := map[string]func(*batchReadConn) N.PacketConn{
+		"deadline": func(under *batchReadConn) N.PacketConn {
+			_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
+			return conn
+		},
+		"timer": func(under *batchReadConn) N.PacketConn {
+			_, conn := NewPacketConn(context.Background(), &noDeadlineBatchReadConn{under}, time.Minute)
+			return conn
+		},
+	}
+	for name, wrap := range wrappers {
+		for _, needCopy := range []bool{false, true} {
+			under := newBatchReadConn()
+			under.needCopy = needCopy
+			r, ok := bufio.CreatePacketBatchReadWaiter(wrap(under))
+			if !ok {
+				t.Fatalf("%s: no batch read waiter", name)
+			}
+			if got := r.InitializeReadWaiter(options); got != needCopy {
+				t.Errorf("%s: needCopy %v, want %v", name, got, needCopy)
+			}
+			if got := under.initializedOptions(); got == nil || *got != options {
+				t.Errorf("%s: options beneath %+v, want %+v", name, got, options)
+			}
+			under.batches <- 1
+			if n, err := waitBatch(t, r, time.Second); err != nil || n != 1 {
+				t.Errorf("%s: batch of %d, %v", name, n, err)
+			}
+		}
 	}
 }
