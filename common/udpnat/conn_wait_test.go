@@ -1,6 +1,7 @@
 package udpnat
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -249,5 +250,160 @@ func TestServiceBatchReadPerKey(t *testing.T) {
 			}
 		}
 		buf.ReleaseMulti(buffers)
+	}
+}
+
+// A queued datagram larger than the reader's packet buffer is copied whole
+// into a buffer with the headroom the reader asks for, by both waiters,
+// not cut to the buffer's size.
+func TestConnReadKeepsOversizedDatagram(t *testing.T) {
+	t.Parallel()
+	payload := make([]byte, 3000)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	options := N.ReadWaitOptions{BatchSize: 8, MTU: 1500, FrontHeadroom: 32, RearHeadroom: 16}
+	reads := map[string]func(c *conn) *buf.Buffer{
+		"WaitReadPacket": func(c *conn) *buf.Buffer {
+			buffer, _, err := c.WaitReadPacket()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return buffer
+		},
+		"WaitReadPackets": func(c *conn) *buf.Buffer {
+			buffers, _, err := c.WaitReadPackets()
+			if err != nil || len(buffers) != 2 {
+				t.Fatalf("%d buffers, %v", len(buffers), err)
+			}
+			buffers[0].Release()
+			return buffers[1]
+		},
+	}
+	for name, read := range reads {
+		c := newTestConn(nil, 8)
+		c.InitializeReadWaiter(options)
+		queue(c, "small", M.ParseSocksaddr("1.1.1.1:53"))
+		c.data <- packet{data: buf.As(payload).ToOwned(), destination: M.ParseSocksaddr("1.1.1.1:53")}
+		if name == "WaitReadPacket" {
+			read(c).Release()
+		}
+		buffer := read(c)
+		if !bytes.Equal(buffer.Bytes(), payload) {
+			t.Errorf("%s: read %d bytes, want the whole %d", name, buffer.Len(), len(payload))
+		}
+		if buffer.Start() < options.FrontHeadroom || buffer.FreeLen() < options.RearHeadroom {
+			t.Errorf("%s: headroom %d front, %d rear", name, buffer.Start(), buffer.FreeLen())
+		}
+		buffer.Release()
+	}
+}
+
+// Once the conn is closed, a batch read takes no more of the queued
+// packets than the one it may already be returning.
+func TestConnBatchReadStopsAtClose(t *testing.T) {
+	t.Parallel()
+	for range 64 {
+		c := newTestConn(nil, 8)
+		c.InitializeReadWaiter(N.ReadWaitOptions{BatchSize: 8})
+		for range 4 {
+			queue(c, "queued", M.ParseSocksaddr("1.1.1.1:53"))
+		}
+		c.Close()
+		buffers, _, err := c.WaitReadPackets()
+		buf.ReleaseMulti(buffers)
+		if err == nil && len(buffers) > 1 {
+			t.Fatalf("read %d packets after Close", len(buffers))
+		}
+	}
+}
+
+// tooBigBatchWriter sends every packet but the last, which is too big for
+// the path, as a sendmmsg writer reports such a batch.
+type tooBigBatchWriter struct{ plainWriter }
+
+func (tooBigBatchWriter) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
+	buf.ReleaseMulti(buffers)
+	return N.ErrPacketTooBig
+}
+
+// A batch that sent packets but had one too big for the path refreshes the
+// mapping, as the packets written one by one would have; a batch of the
+// one too-big packet doesn't.
+func TestConnBatchWriterRefreshesOnPartialSend(t *testing.T) {
+	t.Parallel()
+	c := newTestConn(tooBigBatchWriter{}, 1)
+	var refreshed int
+	c.refresh = func() { refreshed++ }
+	writer, created := c.CreatePacketBatchWriter()
+	if !created {
+		t.Fatal("no batch writer")
+	}
+	two := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}
+	if err := writer.WritePacketBatch(two, make([]M.Socksaddr, 2)); !N.IsPacketTooBig(err) {
+		t.Fatalf("error %v", err)
+	}
+	if refreshed != 1 {
+		t.Fatalf("a partly sent batch refreshed %d times, want 1", refreshed)
+	}
+	if err := writer.WritePacketBatch([]*buf.Buffer{buf.As([]byte("c")).ToOwned()}, make([]M.Socksaddr, 1)); !N.IsPacketTooBig(err) {
+		t.Fatalf("error %v", err)
+	}
+	if refreshed != 1 {
+		t.Fatal("a batch of one too-big packet refreshed the mapping")
+	}
+}
+
+// pacingWriter writes a batch a packet at a time, reporting each packet as
+// a pacing writer does, and records how many refreshes and caller callbacks
+// had happened when each packet went out.
+type pacingWriter struct {
+	plainWriter
+	refreshed *int
+	callbacks *int
+	seen      [][2]int
+}
+
+func (w *pacingWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
+	return w.WritePacketBatchProgress(buffers, destinations, nil)
+}
+
+func (w *pacingWriter) WritePacketBatchProgress(buffers []*buf.Buffer, _ []M.Socksaddr, progress func()) error {
+	for _, buffer := range buffers {
+		buffer.Release()
+		if progress != nil {
+			progress()
+		}
+		w.seen = append(w.seen, [2]int{*w.refreshed, *w.callbacks})
+	}
+	return nil
+}
+
+// Through a pacing writer, the mapping is refreshed and the caller's
+// progress callback called after each packet, while the batch is still
+// being written.
+func TestConnBatchWriterRefreshesOnProgress(t *testing.T) {
+	t.Parallel()
+	var refreshed, callbacks int
+	writer := &pacingWriter{refreshed: &refreshed, callbacks: &callbacks}
+	c := newTestConn(writer, 1)
+	c.refresh = func() { refreshed++ }
+	batchWriter, created := c.CreatePacketBatchWriter()
+	if !created {
+		t.Fatal("no batch writer")
+	}
+	progressWriter, ok := batchWriter.(N.PacketBatchProgressWriter)
+	if !ok {
+		t.Fatal("batch writer doesn't pass progress through")
+	}
+	buffers := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned(), buf.As([]byte("c")).ToOwned()}
+	err := progressWriter.WritePacketBatchProgress(buffers, make([]M.Socksaddr, 3), func() { callbacks++ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, seen := range writer.seen {
+		if seen != [2]int{i + 1, i + 1} {
+			t.Fatalf("after packet %d: %d refreshes and %d callbacks, want %d each", i, seen[0], seen[1], i+1)
+		}
 	}
 }

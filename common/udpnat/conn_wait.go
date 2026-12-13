@@ -24,39 +24,14 @@ func (c *conn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
 }
 
 func (c *conn) WaitReadPacket() (buffer *buf.Buffer, destination M.Socksaddr, err error) {
-	if c.readErr != nil {
-		err = c.readErr
-		c.readErr = nil
-		return
-	}
 	select {
 	case p := <-c.data:
-		buffer, err = c.readWaitBuffer(p)
-		if err != nil {
-			return
-		}
-		destination = p.destination
-		return
+		return c.readWaitOptions.Copy(p.data), p.destination, nil
 	case <-c.ctx.Done():
 		return nil, M.Socksaddr{}, io.ErrClosedPipe
 	case <-c.readDeadline.Wait():
 		return nil, M.Socksaddr{}, os.ErrDeadlineExceeded
 	}
-}
-
-func (c *conn) readWaitBuffer(p packet) (*buf.Buffer, error) {
-	if !c.readWaitOptions.NeedHeadroom() {
-		return p.data, nil
-	}
-	buffer := c.readWaitOptions.NewPacketBuffer()
-	_, err := buffer.Write(p.data.Bytes())
-	if err != nil {
-		buffer.Release()
-		return nil, err
-	}
-	c.readWaitOptions.PostReturn(buffer)
-	p.data.Release()
-	return buffer, nil
 }
 
 func (c *conn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWaiter, bool) {
@@ -65,9 +40,8 @@ func (c *conn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWaiter, bool) {
 
 // WaitReadPackets waits for a packet as WaitReadPacket does, then takes the
 // packets already queued behind it, up to the batch size, without waiting.
-// A queued packet that can't be read ends the batch: its error is returned
-// by the next read, as reading packets one by one would have returned it
-// after the ones before it.
+// It stops taking them once the conn is closed or its read deadline has
+// passed, leaving the rest queued.
 func (c *conn) WaitReadPackets() (buffers []*buf.Buffer, destinations []M.Socksaddr, err error) {
 	buffer, destination, err := c.WaitReadPacket()
 	if err != nil {
@@ -81,13 +55,15 @@ func (c *conn) WaitReadPackets() (buffers []*buf.Buffer, destinations []M.Socksa
 	destinations = append(destinations, destination)
 	for len(buffers) < batchSize {
 		select {
+		case <-c.ctx.Done():
+			return
+		case <-c.readDeadline.Wait():
+			return
+		default:
+		}
+		select {
 		case p := <-c.data:
-			buffer, err = c.readWaitBuffer(p)
-			if err != nil {
-				c.readErr = err
-				return buffers, destinations, nil
-			}
-			buffers = append(buffers, buffer)
+			buffers = append(buffers, c.readWaitOptions.Copy(p.data))
 			destinations = append(destinations, p.destination)
 		default:
 			return
@@ -126,7 +102,9 @@ func (w *packetBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, dest
 		}
 	}
 	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, refresh)
-	if err == nil {
+	// A batch with a packet too big for the path still sent the rest, if
+	// there was a rest.
+	if err == nil || N.IsPacketTooBig(err) && len(buffers) > 1 {
 		w.conn.refresh()
 	}
 	return err

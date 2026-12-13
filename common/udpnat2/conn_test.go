@@ -3,6 +3,7 @@ package udpnat
 import (
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
@@ -100,4 +101,48 @@ func (w *testPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinat
 	defer buf.ReleaseMulti(buffers)
 	w.count += len(buffers)
 	return nil
+}
+
+// tooBigBatchWriter sends every packet but the last, which is too big for
+// the path, as a sendmmsg writer reports such a batch.
+type tooBigBatchWriter struct{ testPacketWriter }
+
+func (tooBigBatchWriter) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
+	buf.ReleaseMulti(buffers)
+	return N.ErrPacketTooBig
+}
+
+// A batch that sent packets but had one too big for the path refreshes the
+// mapping, as the packets written one by one would have; a batch of the one
+// too-big packet doesn't.
+func TestNatConnBatchWriterRefreshesOnPartialSend(t *testing.T) {
+	t.Parallel()
+	cache := common.Must1(freelru.New[netip.AddrPort, *natConn](1, maphash.NewHasher[netip.AddrPort]().Hash32, false))
+	cache.SetLifetime(time.Hour)
+	source := M.ParseSocksaddr("10.0.0.1:1000")
+	conn := &natConn{cache: cache, writer: tooBigBatchWriter{}, localAddr: source}
+	cache.Add(source.AddrPort(), conn)
+	lifetime := func() time.Time {
+		_, expires, _ := cache.PeekWithLifetime(source.AddrPort())
+		return expires
+	}
+	writer, created := conn.CreatePacketBatchWriter()
+	if !created {
+		t.Fatal("no batch writer")
+	}
+	before := lifetime()
+	time.Sleep(5 * time.Millisecond)
+	if err := writer.WritePacketBatch([]*buf.Buffer{buf.As([]byte("c")).ToOwned()}, make([]M.Socksaddr, 1)); !N.IsPacketTooBig(err) {
+		t.Fatalf("error %v", err)
+	}
+	if !lifetime().Equal(before) {
+		t.Fatal("a batch of one too-big packet refreshed the mapping")
+	}
+	two := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}
+	if err := writer.WritePacketBatch(two, make([]M.Socksaddr, 2)); !N.IsPacketTooBig(err) {
+		t.Fatalf("error %v", err)
+	}
+	if !lifetime().After(before) {
+		t.Fatal("a partly sent batch didn't refresh the mapping")
+	}
 }

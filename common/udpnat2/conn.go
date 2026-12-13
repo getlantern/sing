@@ -95,7 +95,9 @@ func (w *natPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, d
 		}
 	}
 	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, refresh)
-	if err == nil {
+	// A batch with a packet too big for the path still sent the rest, if
+	// there was a rest.
+	if err == nil || N.IsPacketTooBig(err) && len(buffers) > 1 {
 		w.conn.cache.GetAndRefresh(w.conn.localAddr.AddrPort())
 	}
 	return err
