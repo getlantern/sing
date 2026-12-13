@@ -47,6 +47,7 @@ func (c *batchReadConn) WaitReadPackets() ([]*buf.Buffer, []M.Socksaddr, error) 
 // The timeout wrapper passes batch reads through, a batch read keeps the
 // connection active, and an idle connection is cancelled.
 func TestTimeoutPacketConnPassesBatchReads(t *testing.T) {
+	t.Parallel()
 	under := &batchReadConn{batches: make(chan int, 1)}
 	ctx, conn := NewTimeoutPacketConn(context.Background(), under, 100*time.Millisecond)
 	r, ok := bufio.CreatePacketBatchReadWaiter(conn)
@@ -80,6 +81,7 @@ type noDeadlineBatchReadConn struct{ batchReadConn }
 func (*noDeadlineBatchReadConn) SetReadDeadline(time.Time) error { return errors.New("no deadlines") }
 
 func TestTimerPacketConnPassesBatchReads(t *testing.T) {
+	t.Parallel()
 	under := &noDeadlineBatchReadConn{batchReadConn{batches: make(chan int, 1)}}
 	_, conn := NewPacketConn(context.Background(), under, time.Minute)
 	if _, isTimer := conn.(*TimerPacketConn); !isTimer {
