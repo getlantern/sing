@@ -102,9 +102,9 @@ func (w *packetBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, dest
 		}
 	}
 	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, refresh)
-	// A batch with a packet too big for the path still sent the rest, if
-	// there was a rest.
-	if err == nil || N.IsPacketTooBig(err) && len(buffers) > 1 {
+	// A batch with a packet too big for the path may still have sent the
+	// others.
+	if N.PacketBatchSent(err, len(buffers)) > 0 {
 		w.conn.refresh()
 	}
 	return err

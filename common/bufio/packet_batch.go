@@ -76,19 +76,24 @@ func (w *fallbackPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, dest
 		return os.ErrInvalid
 	}
 	var messageTooLongErr error
+	var skipped int
 	for index, buffer := range buffers {
 		err := w.writer.WritePacket(buffer, destinations[index])
 		if err != nil {
 			buffer.Leak()
 			if N.IsPacketTooBig(err) {
 				messageTooLongErr = err
+				skipped++
 				continue
 			}
 			buf.ReleaseMulti(buffers[index+1:])
 			return err
 		}
 	}
-	return messageTooLongErr
+	if messageTooLongErr != nil {
+		return &N.PartialPacketBatchError{Sent: len(buffers) - skipped, Err: messageTooLongErr}
+	}
+	return nil
 }
 
 type fallbackConnectedPacketBatchWriter struct {
@@ -101,17 +106,22 @@ func (w *fallbackConnectedPacketBatchWriter) WriteConnectedPacketBatch(buffers [
 		return os.ErrInvalid
 	}
 	var messageTooLongErr error
+	var skipped int
 	for index, buffer := range buffers {
 		err := w.writer.WritePacket(buffer, M.Socksaddr{})
 		if err != nil {
 			buffer.Leak()
 			if N.IsPacketTooBig(err) {
 				messageTooLongErr = err
+				skipped++
 				continue
 			}
 			buf.ReleaseMulti(buffers[index+1:])
 			return err
 		}
 	}
-	return messageTooLongErr
+	if messageTooLongErr != nil {
+		return &N.PartialPacketBatchError{Sent: len(buffers) - skipped, Err: messageTooLongErr}
+	}
+	return nil
 }

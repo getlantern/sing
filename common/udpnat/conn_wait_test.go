@@ -318,39 +318,45 @@ func TestConnBatchReadStopsAtClose(t *testing.T) {
 	}
 }
 
-// tooBigBatchWriter sends every packet but the last, which is too big for
-// the path, as a sendmmsg writer reports such a batch.
-type tooBigBatchWriter struct{ plainWriter }
-
-func (tooBigBatchWriter) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
-	buf.ReleaseMulti(buffers)
-	return N.ErrPacketTooBig
+// tooBigBatchWriter fails each batch with err, as a sendmmsg writer reports
+// a batch with packets too big for the path.
+type tooBigBatchWriter struct {
+	plainWriter
+	err error
 }
 
-// A batch that sent packets but had one too big for the path refreshes the
-// mapping, as the packets written one by one would have; a batch of the
-// one too-big packet doesn't.
+func (w tooBigBatchWriter) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksaddr) error {
+	buf.ReleaseMulti(buffers)
+	return w.err
+}
+
+// A batch with a packet too big for the path refreshes the mapping when the
+// writer reports others sent, as those packets written one by one would
+// have, but not when every packet was too big.
 func TestConnBatchWriterRefreshesOnPartialSend(t *testing.T) {
 	t.Parallel()
-	c := newTestConn(tooBigBatchWriter{}, 1)
-	var refreshed int
-	c.refresh = func() { refreshed++ }
-	writer, created := c.CreatePacketBatchWriter()
-	if !created {
-		t.Fatal("no batch writer")
-	}
-	two := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}
-	if err := writer.WritePacketBatch(two, make([]M.Socksaddr, 2)); !N.IsPacketTooBig(err) {
-		t.Fatalf("error %v", err)
-	}
-	if refreshed != 1 {
-		t.Fatalf("a partly sent batch refreshed %d times, want 1", refreshed)
-	}
-	if err := writer.WritePacketBatch([]*buf.Buffer{buf.As([]byte("c")).ToOwned()}, make([]M.Socksaddr, 1)); !N.IsPacketTooBig(err) {
-		t.Fatalf("error %v", err)
-	}
-	if refreshed != 1 {
-		t.Fatal("a batch of one too-big packet refreshed the mapping")
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{&N.PartialPacketBatchError{Sent: 1, Err: N.ErrPacketTooBig}, 1},
+		{&N.PartialPacketBatchError{Sent: 0, Err: N.ErrPacketTooBig}, 0},
+		{N.ErrPacketTooBig, 0},
+	} {
+		c0 := newTestConn(tooBigBatchWriter{err: c.err}, 1)
+		var refreshed int
+		c0.refresh = func() { refreshed++ }
+		writer, created := c0.CreatePacketBatchWriter()
+		if !created {
+			t.Fatal("no batch writer")
+		}
+		two := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}
+		if err := writer.WritePacketBatch(two, make([]M.Socksaddr, 2)); !N.IsPacketTooBig(err) {
+			t.Fatalf("error %v", err)
+		}
+		if refreshed != c.want {
+			t.Errorf("%v: refreshed %d times, want %d", c.err, refreshed, c.want)
+		}
 	}
 }
 
