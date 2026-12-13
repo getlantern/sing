@@ -39,6 +39,11 @@ type timeoutPacketReadWaiter struct {
 }
 
 func (c *TimeoutPacketConn) CreateReadWaiter() (N.PacketReadWaiter, bool) {
+	// With the read deadline installed, a deadline wrapper beneath, which
+	// enforces it only on reads through itself, isn't skipped.
+	if c.setReadDeadline() != nil {
+		return nil, false
+	}
 	readWaiter, isReadWaiter := bufio.CreatePacketReadWaiter(c.PacketConn)
 	if !isReadWaiter {
 		return nil, false
@@ -111,8 +116,12 @@ type timeoutPacketBatchReadWaiter struct {
 
 // CreatePacketBatchReadWaiter passes batch reads through to the connection
 // beneath, when it gives them, waiting with the read deadline and checking
-// for inactivity as ReadPacket does.
+// for inactivity as ReadPacket does. The deadline is installed before the
+// reader beneath is chosen, as CreateReadWaiter installs it.
 func (c *TimeoutPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWaiter, bool) {
+	if c.setReadDeadline() != nil {
+		return nil, false
+	}
 	readWaiter, isReadWaiter := bufio.CreatePacketBatchReadWaiter(c.PacketConn)
 	if !isReadWaiter {
 		return nil, false
