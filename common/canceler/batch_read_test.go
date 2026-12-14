@@ -237,7 +237,12 @@ func TestTimeoutPacketConnWaitersRespectDeadlineWrapper(t *testing.T) {
 	// installed proves nothing about the other.
 	probe := func() N.PacketConn {
 		inner := deadline.NewPacketConn(newBatchReadConn())
-		if !inner.(N.ReaderWithUpstream).ReaderReplaceable() {
+		// Debug builds put a serial-access check, which isn't replaceable,
+		// over the deadline wrapper; probe the deadline wrapper itself.
+		if serial, ok := inner.(*deadline.SerialPacketConn); ok {
+			inner = serial.Upstream().(N.NetPacketConn)
+		}
+		if replaceable, ok := inner.(N.ReaderWithUpstream); !ok || !replaceable.ReaderReplaceable() {
 			t.Fatal("a fresh deadline wrapper isn't replaceable: the probe can't tell")
 		}
 		_, conn := NewTimeoutPacketConn(context.Background(), inner, time.Minute)
