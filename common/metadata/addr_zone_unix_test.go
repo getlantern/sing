@@ -13,9 +13,8 @@ import (
 // A zone resolves as the interface it names first, and as an index only
 // when no interface has that name, as net resolves it.
 func TestZoneScopeIDPrefersInterfaceName(t *testing.T) {
-	saved := interfaceIndex
-	t.Cleanup(func() { interfaceIndex = saved })
-	interfaceIndex = func(name string) (int, bool) {
+	t.Parallel()
+	lookup := func(name string) (int, bool) {
 		switch name {
 		case "eth0":
 			return 2, true
@@ -31,7 +30,7 @@ func TestZoneScopeIDPrefersInterfaceName(t *testing.T) {
 		"9":    9,
 		"nope": 0,
 	} {
-		if got := zoneScopeID(zone); got != want {
+		if got := zoneScopeIDWith(zone, lookup); got != want {
 			t.Errorf("zone %q: scope ID %d, want %d", zone, got, want)
 		}
 	}
@@ -40,9 +39,7 @@ func TestZoneScopeIDPrefersInterfaceName(t *testing.T) {
 // A scoped IPv6 sockaddr decodes with its scope as the zone, raw or typed,
 // and encodes back to the same scope; an unscoped one has no zone.
 func TestSockaddrDecodeKeepsScope(t *testing.T) {
-	saved := interfaceIndex
-	t.Cleanup(func() { interfaceIndex = saved })
-	interfaceIndex = func(string) (int, bool) { return 0, false }
+	t.Parallel()
 	for _, scope := range []uint32{0, 5} {
 		var raw unix.RawSockaddrAny
 		sa6 := (*unix.RawSockaddrInet6)(unsafe.Pointer(&raw))
