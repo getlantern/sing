@@ -91,6 +91,9 @@ func CreatePacketBatchReadWaiter(reader N.PacketReader) (N.PacketBatchReadWaiter
 	if readWaiter, created := createSyscallPacketBatchReadWaiter(reader); created {
 		return readWaiter, true
 	}
+	if readsWithSoftDeadline(reader) {
+		return nil, false
+	}
 	if u, ok := reader.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
 		return nil, false
 	}
@@ -113,6 +116,9 @@ func CreateConnectedPacketBatchReadWaiter(reader N.PacketReader) (N.ConnectedPac
 	if readWaiter, created := createSyscallConnectedPacketBatchReadWaiter(reader, M.Socksaddr{}); created {
 		return readWaiter, true
 	}
+	if readsWithSoftDeadline(reader) {
+		return nil, false
+	}
 	if u, ok := reader.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
 		return nil, false
 	}
@@ -128,4 +134,13 @@ func CreateConnectedPacketBatchReadWaiter(reader N.PacketReader) (N.ConnectedPac
 // Deprecated: use CreatePacketBatchReadWaiter.
 func CreatePacketVectorisedReadWaiter(reader N.PacketReader) (N.VectorisedPacketReadWaiter, bool) {
 	return CreatePacketBatchReadWaiter(reader)
+}
+
+// readsWithSoftDeadline reports whether reader takes part in read deadlines
+// kept in software, as the deadline wrappers do: one is replaceable only
+// while no deadline is set, so a batch reader found beneath it would miss
+// a deadline set later.
+func readsWithSoftDeadline(reader any) bool {
+	_, ok := reader.(interface{ NeedAdditionalReadDeadline() bool })
+	return ok
 }

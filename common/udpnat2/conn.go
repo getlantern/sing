@@ -95,7 +95,10 @@ func (w *natPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, d
 		}
 	}
 	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, refresh)
-	if err == nil {
+	// A too-big batch of several packets counts as sent: over-refreshing an
+	// all-oversized batch only keeps an idle mapping until its next timeout,
+	// while under-refreshing would expire an active flow.
+	if err == nil || N.IsPacketTooBig(err) && len(buffers) > 1 {
 		w.conn.cache.GetAndRefresh(w.conn.localAddr.AddrPort())
 	}
 	return err

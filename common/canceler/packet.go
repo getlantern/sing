@@ -97,8 +97,9 @@ func (w *activeBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations
 	// A writer that reports each packet, as one pacing a batch does, keeps
 	// the connection active through a batch longer than its timeout.
 	err := N.WritePacketBatchProgress(w.writer, buffers, destinations, w.active)
-	// A batch with a packet too big for the path still sent the rest, if
-	// there was a rest.
+	// A too-big batch of several packets counts as sent: over-refreshing an
+	// all-oversized batch only keeps an idle mapping until its next timeout,
+	// while under-refreshing would expire an active flow.
 	if err == nil || N.IsPacketTooBig(err) && len(buffers) > 1 {
 		w.active()
 	}
