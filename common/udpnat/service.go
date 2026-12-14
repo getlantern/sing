@@ -139,12 +139,21 @@ func (s *Service[T]) NewContextPacketEx(ctx context.Context, key T, buffer *buf.
 		s.nat.Delete(key)
 		if !common.Done(ctx) {
 			s.NewContextPacketEx(ctx, key, buffer, source, destination, init)
+		} else {
+			buffer.Release()
 		}
 		return
 	}
-	c.data <- packet{
+	// Callers dispatch every session's packets from one goroutine, so a
+	// session whose queue is full drops the packet rather than block the
+	// others behind it, or block forever once its reader has stopped.
+	select {
+	case c.data <- packet{
 		data:        buffer,
 		destination: destination,
+	}:
+	default:
+		buffer.Release()
 	}
 }
 
