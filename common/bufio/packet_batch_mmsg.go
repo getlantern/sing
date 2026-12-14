@@ -220,6 +220,7 @@ var (
 
 type syscallPacketBatchWriter struct {
 	upstream  any
+	scalar    N.PacketWriter
 	rawConn   syscall.RawConn
 	connected bool
 	access    sync.Mutex
@@ -237,7 +238,11 @@ func createSyscallPacketBatchWriter(writer any) (N.PacketBatchWriter, bool) {
 	if _, isConnected := syscallPacketBatchPeerDestination(rawConn); isConnected {
 		return nil, false
 	}
-	return &syscallPacketBatchWriter{upstream: writer, rawConn: rawConn}, true
+	scalar := syscallPacketBatchScalarWriter(writer)
+	if scalar == nil {
+		return nil, false
+	}
+	return &syscallPacketBatchWriter{upstream: writer, scalar: scalar, rawConn: rawConn}, true
 }
 
 func createSyscallConnectedPacketBatchWriter(writer any) (N.ConnectedPacketBatchWriter, bool) {
@@ -255,6 +260,14 @@ func (w *syscallPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, desti
 	if w.connected {
 		buf.ReleaseMulti(buffers)
 		return os.ErrInvalid
+	}
+	// A destination's IPv6 zone has to name the sending interface, which the
+	// raw sockaddrs don't carry: a batch with a scoped destination goes out
+	// one packet at a time, in order, through the scalar writer.
+	for _, destination := range destinations {
+		if destination.Addr.Zone() != "" {
+			return (&fallbackPacketBatchWriter{w.scalar}).WritePacketBatch(buffers, destinations)
+		}
 	}
 	w.access.Lock()
 	defer w.access.Unlock()

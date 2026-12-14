@@ -22,16 +22,31 @@ import (
 // *net.UDPConn does, may filter or transform what it reads, so it isn't
 // bypassed.
 func syscallPacketBatchRawConnForRead(reader any) syscall.RawConn {
-	return syscallPacketBatchRawConn(reader, true)
+	rawConn, _ := syscallPacketBatchRawConn(reader, true)
+	return rawConn
 }
 
 // syscallPacketBatchRawConnForWrite is the UDP socket that writer writes
 // straight to, found as syscallPacketBatchRawConnForRead finds a reader's.
 func syscallPacketBatchRawConnForWrite(writer any) syscall.RawConn {
-	return syscallPacketBatchRawConn(writer, false)
+	rawConn, _ := syscallPacketBatchRawConn(writer, false)
+	return rawConn
 }
 
-func syscallPacketBatchRawConn(x any, read bool) syscall.RawConn {
+// syscallPacketBatchScalarWriter writes a packet the batch writer for
+// writer can't, one at a time to the same socket: the UDP socket found
+// beneath writer, or else writer itself.
+func syscallPacketBatchScalarWriter(writer any) N.PacketWriter {
+	if _, udpConn := syscallPacketBatchRawConn(writer, false); udpConn != nil {
+		return &ExtendedUDPConn{udpConn}
+	}
+	packetWriter, _ := writer.(N.PacketWriter)
+	return packetWriter
+}
+
+// syscallPacketBatchRawConn walks down from x to the socket as described
+// above, returning its raw conn, and the *net.UDPConn when it reached one.
+func syscallPacketBatchRawConn(x any, read bool) (syscall.RawConn, *net.UDPConn) {
 	for i := 0; x != nil && i < 8; i++ {
 		var udpConn *net.UDPConn
 		switch c := x.(type) {
@@ -43,19 +58,19 @@ func syscallPacketBatchRawConn(x any, read bool) syscall.RawConn {
 		if udpConn != nil {
 			rawConn, err := udpConn.SyscallConn()
 			if err != nil {
-				return nil
+				return nil, nil
 			}
-			return rawConn
+			return rawConn, udpConn
 		}
 		if read {
 			if c, ok := x.(N.SyscallReader); ok {
-				return c.SyscallConnForRead()
+				return c.SyscallConnForRead(), nil
 			}
 			if readsWithSoftDeadline(x) {
-				return nil
+				return nil, nil
 			}
 			if u, ok := x.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
-				return nil
+				return nil, nil
 			}
 			if u, ok := x.(N.WithUpstreamReader); ok {
 				x = u.UpstreamReader()
@@ -63,10 +78,10 @@ func syscallPacketBatchRawConn(x any, read bool) syscall.RawConn {
 			}
 		} else {
 			if c, ok := x.(N.SyscallWriter); ok {
-				return c.SyscallConnForWrite()
+				return c.SyscallConnForWrite(), nil
 			}
 			if u, ok := x.(N.WriterWithUpstream); !ok || !u.WriterReplaceable() {
-				return nil
+				return nil, nil
 			}
 			if u, ok := x.(N.WithUpstreamWriter); ok {
 				x = u.UpstreamWriter()
@@ -77,9 +92,9 @@ func syscallPacketBatchRawConn(x any, read bool) syscall.RawConn {
 			x = u.Upstream()
 			continue
 		}
-		return nil
+		return nil, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func syscallPacketBatchPeerDestination(rawConn syscall.RawConn) (M.Socksaddr, bool) {

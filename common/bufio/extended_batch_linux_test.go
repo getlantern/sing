@@ -4,6 +4,7 @@ package bufio
 
 import (
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -219,6 +220,100 @@ func TestBatchCreatorsUseOnlyPlainSockets(t *testing.T) {
 			if _, got := CreatePacketBatchReadWaiter(c.conn.(N.PacketReader)); got {
 				t.Errorf("%s: CreatePacketBatchReadWaiter bypassed its reads", c.name)
 			}
+		}
+	}
+}
+
+// recordingWriter records what it is given to write.
+type recordingWriter struct {
+	payloads     []string
+	destinations []M.Socksaddr
+}
+
+func (w *recordingWriter) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	defer buffer.Release()
+	w.payloads = append(w.payloads, string(buffer.Bytes()))
+	w.destinations = append(w.destinations, destination)
+	return nil
+}
+
+// A batch with a destination that carries an IPv6 zone goes out through the
+// scalar writer, whole and in order, with the zone intact; a batch without
+// one goes out through sendmmsg.
+func TestSyscallBatchWriterSendsScopedThroughScalar(t *testing.T) {
+	receiver := udpSocket(t)
+	writer, ok := createSyscallPacketBatchWriter(NewPacketConn(rawUDPSocket(t)))
+	if !ok {
+		t.Fatal("no sendmmsg writer")
+	}
+	batch := writer.(*syscallPacketBatchWriter)
+	scalar := &recordingWriter{}
+	batch.scalar = scalar
+	plain := M.SocksaddrFromNet(receiver.LocalAddr())
+	scoped := M.ParseSocksaddr("[fe80::1%lo]:53")
+	payloads := []string{"one", "two", "three"}
+	buffers := func() []*buf.Buffer {
+		out := make([]*buf.Buffer, len(payloads))
+		for i, p := range payloads {
+			out[i] = buf.As([]byte(p)).ToOwned()
+		}
+		return out
+	}
+
+	if err := writer.WritePacketBatch(buffers(), []M.Socksaddr{plain, scoped, plain}); err != nil {
+		t.Fatal(err)
+	}
+	if len(scalar.payloads) != 3 || scalar.payloads[0] != "one" || scalar.payloads[1] != "two" || scalar.payloads[2] != "three" {
+		t.Fatalf("scalar writer got %q", scalar.payloads)
+	}
+	if zone := scalar.destinations[1].Addr.Zone(); zone != "lo" {
+		t.Fatalf("scoped destination reached the scalar writer with zone %q", zone)
+	}
+
+	if err := writer.WritePacketBatch(buffers(), []M.Socksaddr{plain, plain, plain}); err != nil {
+		t.Fatal(err)
+	}
+	if len(scalar.payloads) != 3 {
+		t.Fatal("an unscoped batch went through the scalar writer")
+	}
+	b := make([]byte, 64)
+	for _, want := range payloads {
+		_ = receiver.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, _, err := receiver.ReadFrom(b)
+		if err != nil || string(b[:n]) != want {
+			t.Fatalf("receiver read %q, %v; want %q", b[:n], err, want)
+		}
+	}
+}
+
+// Over a real socket, a batch to a scoped IPv6 loopback destination is
+// delivered as the scalar path delivers it.
+func TestSyscallBatchWriterDeliversScoped(t *testing.T) {
+	receiver, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Skip("no IPv6 loopback")
+	}
+	defer receiver.Close()
+	sender, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	writer, ok := createSyscallPacketBatchWriter(NewPacketConn(sender))
+	if !ok {
+		t.Fatal("no sendmmsg writer")
+	}
+	port := receiver.LocalAddr().(*net.UDPAddr).Port
+	destination := M.ParseSocksaddr(net.JoinHostPort("::1%lo", strconv.Itoa(port)))
+	if err := writer.WritePacketBatch([]*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}, []M.Socksaddr{destination, destination}); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 16)
+	for _, want := range []string{"a", "b"} {
+		_ = receiver.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, _, err := receiver.ReadFrom(b)
+		if err != nil || string(b[:n]) != want {
+			t.Fatalf("read %q, %v; want %q", b[:n], err, want)
 		}
 	}
 }
