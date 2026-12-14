@@ -1,6 +1,8 @@
 package udpnat
 
 import (
+	"errors"
+	"io"
 	"net/netip"
 	"testing"
 	"time"
@@ -115,17 +117,21 @@ func (w tooBigBatchWriter) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksad
 	return w.err
 }
 
-// A batch with a packet too big for the path refreshes the mapping when the
-// writer reports others sent, but not when every packet was too big.
+// A too-big batch of several packets refreshes the mapping, whether some
+// of it went out or none did; a single too-big packet, or a batch that
+// failed for another reason, doesn't.
 func TestNatConnBatchWriterRefreshesOnPartialSend(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		err  error
-		want bool
+		name    string
+		packets int
+		err     error
+		want    bool
 	}{
-		{&N.PartialPacketBatchError{Sent: 1, Err: N.ErrPacketTooBig}, true},
-		{&N.PartialPacketBatchError{Sent: 0, Err: N.ErrPacketTooBig}, false},
-		{N.ErrPacketTooBig, false},
+		{"mixed batch, one too big", 3, N.ErrPacketTooBig, true},
+		{"every packet too big", 2, N.ErrPacketTooBig, true},
+		{"single too-big packet", 1, N.ErrPacketTooBig, false},
+		{"other error", 2, io.ErrClosedPipe, false},
 	} {
 		cache := common.Must1(freelru.New[netip.AddrPort, *natConn](1, maphash.NewHasher[netip.AddrPort]().Hash32, false))
 		cache.SetLifetime(time.Hour)
@@ -142,12 +148,15 @@ func TestNatConnBatchWriterRefreshesOnPartialSend(t *testing.T) {
 		}
 		before := lifetime()
 		time.Sleep(5 * time.Millisecond)
-		two := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}
-		if err := writer.WritePacketBatch(two, make([]M.Socksaddr, 2)); !N.IsPacketTooBig(err) {
-			t.Fatalf("error %v", err)
+		buffers := make([]*buf.Buffer, c.packets)
+		for i := range buffers {
+			buffers[i] = buf.As([]byte("x")).ToOwned()
+		}
+		if err := writer.WritePacketBatch(buffers, make([]M.Socksaddr, c.packets)); !errors.Is(err, c.err) {
+			t.Fatalf("%s: error %v", c.name, err)
 		}
 		if got := lifetime().After(before); got != c.want {
-			t.Errorf("%v: refreshed = %v, want %v", c.err, got, c.want)
+			t.Errorf("%s: refreshed = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

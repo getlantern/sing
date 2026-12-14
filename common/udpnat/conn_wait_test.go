@@ -330,32 +330,38 @@ func (w tooBigBatchWriter) WritePacketBatch(buffers []*buf.Buffer, _ []M.Socksad
 	return w.err
 }
 
-// A batch with a packet too big for the path refreshes the mapping when the
-// writer reports others sent, as those packets written one by one would
-// have, but not when every packet was too big.
+// A too-big batch of several packets refreshes the mapping, whether some
+// of it went out or none did; a single too-big packet, or a batch that
+// failed for another reason, doesn't.
 func TestConnBatchWriterRefreshesOnPartialSend(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		err  error
-		want int
+		name    string
+		packets int
+		err     error
+		want    int
 	}{
-		{&N.PartialPacketBatchError{Sent: 1, Err: N.ErrPacketTooBig}, 1},
-		{&N.PartialPacketBatchError{Sent: 0, Err: N.ErrPacketTooBig}, 0},
-		{N.ErrPacketTooBig, 0},
+		{"mixed batch, one too big", 3, N.ErrPacketTooBig, 1},
+		{"every packet too big", 2, N.ErrPacketTooBig, 1},
+		{"single too-big packet", 1, N.ErrPacketTooBig, 0},
+		{"other error", 2, io.ErrClosedPipe, 0},
 	} {
-		c0 := newTestConn(tooBigBatchWriter{err: c.err}, 1)
+		conn := newTestConn(tooBigBatchWriter{err: c.err}, 1)
 		var refreshed int
-		c0.refresh = func() { refreshed++ }
-		writer, created := c0.CreatePacketBatchWriter()
+		conn.refresh = func() { refreshed++ }
+		writer, created := conn.CreatePacketBatchWriter()
 		if !created {
 			t.Fatal("no batch writer")
 		}
-		two := []*buf.Buffer{buf.As([]byte("a")).ToOwned(), buf.As([]byte("b")).ToOwned()}
-		if err := writer.WritePacketBatch(two, make([]M.Socksaddr, 2)); !N.IsPacketTooBig(err) {
-			t.Fatalf("error %v", err)
+		buffers := make([]*buf.Buffer, c.packets)
+		for i := range buffers {
+			buffers[i] = buf.As([]byte("x")).ToOwned()
+		}
+		if err := writer.WritePacketBatch(buffers, make([]M.Socksaddr, c.packets)); !errors.Is(err, c.err) {
+			t.Fatalf("%s: error %v", c.name, err)
 		}
 		if refreshed != c.want {
-			t.Errorf("%v: refreshed %d times, want %d", c.err, refreshed, c.want)
+			t.Errorf("%s: refreshed %d times, want %d", c.name, refreshed, c.want)
 		}
 	}
 }

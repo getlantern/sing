@@ -3,6 +3,7 @@ package canceler
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -101,19 +102,19 @@ func TestTimerPacketConnBatchesKeepFlowAlive(t *testing.T) {
 	}
 }
 
-// A batch that failed only for a packet too big for the path counts as
-// activity when the writer reports others sent, but not when every packet
-// was too big.
+// A too-big batch of several packets counts as activity, whether some of
+// it went out or none did; a single too-big packet, or a batch that failed
+// for another reason, doesn't.
 func TestTimeoutPacketConnTooBigActivity(t *testing.T) {
 	for _, c := range []struct {
 		packets int
 		err     error
 		want    bool
 	}{
+		{3, N.ErrPacketTooBig, true},
+		{2, N.ErrPacketTooBig, true},
 		{1, N.ErrPacketTooBig, false},
-		{2, &N.PartialPacketBatchError{Sent: 0, Err: N.ErrPacketTooBig}, false},
-		{2, N.ErrPacketTooBig, false},
-		{2, &N.PartialPacketBatchError{Sent: 1, Err: N.ErrPacketTooBig}, true},
+		{2, io.ErrClosedPipe, false},
 	} {
 		under := &batchConn{err: c.err}
 		_, conn := NewTimeoutPacketConn(context.Background(), under, time.Minute)
