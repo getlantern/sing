@@ -31,3 +31,13 @@ func zoneScopeID(zone string) uint32 {
 	}
 	return 0
 }
+
+// scopeIDZone is the zone of an IPv6 scope ID: the index itself, which
+// zoneScopeID reads back, rather than an interface name, which would cost
+// an interface lookup per packet received.
+func scopeIDZone(id uint32) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatUint(uint64(id), 10)
+}

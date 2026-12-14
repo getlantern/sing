@@ -15,7 +15,7 @@ func AddrPortFromSockaddr(sa unix.Sockaddr) netip.AddrPort {
 	case *unix.SockaddrInet4:
 		return netip.AddrPortFrom(netip.AddrFrom4(addr.Addr), uint16(addr.Port))
 	case *unix.SockaddrInet6:
-		return netip.AddrPortFrom(netip.AddrFrom16(addr.Addr), uint16(addr.Port))
+		return netip.AddrPortFrom(netip.AddrFrom16(addr.Addr).WithZone(scopeIDZone(addr.ZoneId)), uint16(addr.Port))
 	default:
 		return netip.AddrPort{}
 	}
@@ -29,8 +29,9 @@ func AddrPortToSockaddr(addrPort netip.AddrPort) unix.Sockaddr {
 		}
 	} else {
 		return &unix.SockaddrInet6{
-			Port: int(addrPort.Port()),
-			Addr: addrPort.Addr().As16(),
+			Port:   int(addrPort.Port()),
+			ZoneId: zoneScopeID(addrPort.Addr().Zone()),
+			Addr:   addrPort.Addr().As16(),
 		}
 	}
 }
@@ -44,7 +45,7 @@ func AddrPortFromRawSockaddr(sa *unix.RawSockaddr) netip.AddrPort {
 	case unix.AF_INET6:
 		sa6 := (*unix.RawSockaddrInet6)(unsafe.Pointer(sa))
 		port := binary.BigEndian.Uint16((*[2]byte)(unsafe.Pointer(&sa6.Port))[:])
-		return netip.AddrPortFrom(netip.AddrFrom16(sa6.Addr), port)
+		return netip.AddrPortFrom(netip.AddrFrom16(sa6.Addr).WithZone(scopeIDZone(sa6.Scope_id)), port)
 	default:
 		return netip.AddrPort{}
 	}
