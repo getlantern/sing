@@ -17,9 +17,10 @@ import (
 // syscallPacketBatchRawConnForRead is the UDP socket that reader reads
 // straight from, which recvmmsg may read in its place: reader is the socket
 // or bufio's adapter of it, offers its raw conn for reads, or declares its
-// reads replaceable and wraps such a reader. A reader that only exposes a
-// socket, as one embedding a *net.UDPConn does, may filter or transform
-// what it reads, so it isn't bypassed.
+// reads replaceable, keeps no read deadline in software, and wraps such a
+// reader. A reader that only exposes a socket, as one embedding a
+// *net.UDPConn does, may filter or transform what it reads, so it isn't
+// bypassed.
 func syscallPacketBatchRawConnForRead(reader any) syscall.RawConn {
 	return syscallPacketBatchRawConn(reader, true)
 }
@@ -49,6 +50,9 @@ func syscallPacketBatchRawConn(x any, read bool) syscall.RawConn {
 		if read {
 			if c, ok := x.(N.SyscallReader); ok {
 				return c.SyscallConnForRead()
+			}
+			if readsWithSoftDeadline(x) {
+				return nil
 			}
 			if u, ok := x.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
 				return nil

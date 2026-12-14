@@ -260,6 +260,9 @@ func (w *ExtendedPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWai
 		if reader, ok := x.(N.PacketReader); ok {
 			return createOwnPacketBatchReadWaiter(reader)
 		}
+		if readsWithSoftDeadline(x) {
+			return nil, false
+		}
 		if u, ok := x.(N.ReaderWithUpstream); !ok || !u.ReaderReplaceable() {
 			return nil, false
 		}
