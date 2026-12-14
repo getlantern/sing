@@ -33,17 +33,6 @@ func syscallPacketBatchRawConnForWrite(writer any) syscall.RawConn {
 	return rawConn
 }
 
-// syscallPacketBatchScalarWriter writes a packet the batch writer for
-// writer can't, one at a time to the same socket: the UDP socket found
-// beneath writer, or else writer itself.
-func syscallPacketBatchScalarWriter(writer any) N.PacketWriter {
-	if _, udpConn := syscallPacketBatchRawConn(writer, false); udpConn != nil {
-		return &ExtendedUDPConn{udpConn}
-	}
-	packetWriter, _ := writer.(N.PacketWriter)
-	return packetWriter
-}
-
 // syscallPacketBatchRawConn walks down from x to the socket as described
 // above, returning its raw conn, and the *net.UDPConn when it reached one.
 func syscallPacketBatchRawConn(x any, read bool) (syscall.RawConn, *net.UDPConn) {

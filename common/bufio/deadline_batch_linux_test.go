@@ -24,6 +24,7 @@ func (c *lifetimeConn) ReaderReplaceable() bool { return true }
 // only until a deadline is set, directly or through ExtendedPacketConn; a
 // read through it then times out at a deadline set after the probe.
 func TestNoBatchReaderBeneathDeadlineWrapper(t *testing.T) {
+	t.Parallel()
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

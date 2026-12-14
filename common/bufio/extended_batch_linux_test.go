@@ -100,6 +100,7 @@ func (c *writerSplitConn) WriterReplaceable() bool { return true }
 // nor past a packet writer that takes no batches; and the writer it finds
 // sends what it is given.
 func TestExtendedPacketConnFindsBatchWriter(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		conn net.PacketConn
@@ -173,6 +174,7 @@ func rawUDPSocket(t *testing.T) *net.UDPConn {
 // isn't bypassed by recvmmsg or sendmmsg beneath a replaceable wrapper, and
 // a replaceable wrapper straight over a UDP socket reaches both.
 func TestExtendedPacketConnBatchesOnlyPlainSockets(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		conn net.PacketConn
@@ -198,6 +200,7 @@ func TestExtendedPacketConnBatchesOnlyPlainSockets(t *testing.T) {
 // that only exposes its socket, but still find them on the socket and its
 // adapter, and past a wrapper that declares its packets replaceable.
 func TestBatchCreatorsUseOnlyPlainSockets(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		conn any
@@ -241,6 +244,7 @@ func (w *recordingWriter) WritePacket(buffer *buf.Buffer, destination M.Socksadd
 // scalar writer, whole and in order, with the zone intact; a batch without
 // one goes out through sendmmsg.
 func TestSyscallBatchWriterSendsScopedThroughScalar(t *testing.T) {
+	t.Parallel()
 	receiver := udpSocket(t)
 	writer, ok := createSyscallPacketBatchWriter(NewPacketConn(rawUDPSocket(t)))
 	if !ok {
@@ -289,6 +293,7 @@ func TestSyscallBatchWriterSendsScopedThroughScalar(t *testing.T) {
 // Over a real socket, a batch to a scoped IPv6 loopback destination is
 // delivered as the scalar path delivers it.
 func TestSyscallBatchWriterDeliversScoped(t *testing.T) {
+	t.Parallel()
 	receiver, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
 	if err != nil {
 		t.Skip("no IPv6 loopback")

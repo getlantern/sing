@@ -245,6 +245,17 @@ func createSyscallPacketBatchWriter(writer any) (N.PacketBatchWriter, bool) {
 	return &syscallPacketBatchWriter{upstream: writer, scalar: scalar, rawConn: rawConn}, true
 }
 
+// syscallPacketBatchScalarWriter writes a packet the batch writer for
+// writer can't, one at a time to the same socket: the UDP socket found
+// beneath writer, or else writer itself.
+func syscallPacketBatchScalarWriter(writer any) N.PacketWriter {
+	if _, udpConn := syscallPacketBatchRawConn(writer, false); udpConn != nil {
+		return &ExtendedUDPConn{udpConn}
+	}
+	packetWriter, _ := writer.(N.PacketWriter)
+	return packetWriter
+}
+
 func createSyscallConnectedPacketBatchWriter(writer any) (N.ConnectedPacketBatchWriter, bool) {
 	rawConn := syscallPacketBatchRawConnForWrite(writer)
 	if rawConn == nil {
