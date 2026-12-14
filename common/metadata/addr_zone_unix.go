@@ -1,4 +1,4 @@
-//go:build linux || darwin || dragonfly || freebsd || netbsd || openbsd
+//go:build unix
 
 package metadata
 
@@ -7,18 +7,27 @@ import (
 	"strconv"
 )
 
-// zoneScopeID is the IPv6 scope ID of an address zone, numeric or an
-// interface name, as net does when it builds a sockaddr; 0 for none or an
-// unknown interface.
+// interfaceIndex is the index of the named interface, if there is one.
+var interfaceIndex = func(name string) (int, bool) {
+	ifi, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, false
+	}
+	return ifi.Index, true
+}
+
+// zoneScopeID is the IPv6 scope ID of an address zone: the index of the
+// interface it names, or else the zone read as an index, as net resolves a
+// zone for its scalar sends; 0 for no zone or one that is neither.
 func zoneScopeID(zone string) uint32 {
 	if zone == "" {
 		return 0
 	}
+	if index, ok := interfaceIndex(zone); ok {
+		return uint32(index)
+	}
 	if id, err := strconv.ParseUint(zone, 10, 32); err == nil {
 		return uint32(id)
-	}
-	if ifi, err := net.InterfaceByName(zone); err == nil {
-		return uint32(ifi.Index)
 	}
 	return 0
 }
