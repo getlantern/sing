@@ -247,10 +247,10 @@ func NewExtendedConn(conn net.Conn) N.ExtendedConn {
 // such as the UDP socket's recvmmsg. It goes down only through layers that
 // declare ReaderReplaceable, as wrappers that only track the connection's
 // lifetime do, and the first packet reader it reaches decides: one that
-// takes no batches ends the search rather than being skipped. recvmmsg reads
-// directly only a plain UDP socket or a reader that offers its raw conn
-// (N.SyscallReader); any other reader must offer batch reads itself, so a
-// reader that merely exposes its socket isn't bypassed.
+// takes no batches ends the search rather than being skipped. Only a plain
+// UDP socket is read with recvmmsg directly; any other reader must offer
+// batch reads itself, so a reader that also exposes its socket isn't
+// bypassed.
 func (w *ExtendedPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWaiter, bool) {
 	var x any = w.PacketConn
 	for i := 0; x != nil && i < 8; i++ {
@@ -275,10 +275,11 @@ func (w *ExtendedPacketConn) CreatePacketBatchReadWaiter() (N.PacketBatchReadWai
 }
 
 // createOwnPacketBatchReadWaiter is the batch reader reader itself offers:
-// one it implements, or else recvmmsg on the socket it reads straight from,
-// which only a plain UDP socket or a reader offering its raw conn has.
+// recvmmsg if it is a plain UDP socket, otherwise one it implements.
 func createOwnPacketBatchReadWaiter(reader N.PacketReader) (N.PacketBatchReadWaiter, bool) {
 	switch r := reader.(type) {
+	case *ExtendedUDPConn:
+		return CreatePacketBatchReadWaiter(r)
 	case N.PacketBatchReadWaiter:
 		return r, true
 	case N.PacketBatchReadWaitCreator:
@@ -286,15 +287,14 @@ func createOwnPacketBatchReadWaiter(reader N.PacketReader) (N.PacketBatchReadWai
 	case vectorisedPacketReadWaitCreator:
 		return r.CreateVectorisedPacketReadWaiter()
 	}
-	return createSyscallPacketBatchReadWaiter(reader)
+	return nil, false
 }
 
 // CreatePacketBatchWriter finds a batch writer beneath the adapter, such as
 // the UDP socket's sendmmsg, as CreatePacketBatchReadWaiter finds a batch
 // reader: only through layers that declare WriterReplaceable, with the
 // first packet writer it reaches deciding, and sendmmsg used directly only
-// on a plain UDP socket or a writer that offers its raw conn
-// (N.SyscallWriter).
+// on a plain UDP socket.
 func (w *ExtendedPacketConn) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
 	var x any = w.PacketConn
 	for i := 0; x != nil && i < 8; i++ {
@@ -318,15 +318,16 @@ func (w *ExtendedPacketConn) CreatePacketBatchWriter() (N.PacketBatchWriter, boo
 	return nil, false
 }
 
-// createOwnPacketBatchWriter is the batch writer writer itself offers: one
-// it implements, or else sendmmsg on the socket it writes straight to,
-// which only a plain UDP socket or a writer offering its raw conn has.
+// createOwnPacketBatchWriter is the batch writer writer itself offers:
+// sendmmsg if it is a plain UDP socket, otherwise one it implements.
 func createOwnPacketBatchWriter(writer N.PacketWriter) (N.PacketBatchWriter, bool) {
 	switch w := writer.(type) {
+	case *ExtendedUDPConn:
+		return CreatePacketBatchWriter(w)
 	case N.PacketBatchWriteCreator:
 		return w.CreatePacketBatchWriter()
 	case N.PacketBatchWriter:
 		return w, true
 	}
-	return createSyscallPacketBatchWriter(writer)
+	return nil, false
 }

@@ -4,7 +4,6 @@ package bufio
 
 import (
 	"net"
-	"syscall"
 	"testing"
 	"time"
 
@@ -220,64 +219,6 @@ func TestBatchCreatorsUseOnlyPlainSockets(t *testing.T) {
 			if _, got := CreatePacketBatchReadWaiter(c.conn.(N.PacketReader)); got {
 				t.Errorf("%s: CreatePacketBatchReadWaiter bypassed its reads", c.name)
 			}
-		}
-	}
-}
-
-// optInConn reads and writes through its UDP socket and says so, offering
-// its raw conn for both, without exposing the socket itself.
-type optInConn struct{ udp *net.UDPConn }
-
-func (c *optInConn) ReadFrom(p []byte) (int, net.Addr, error)  { return c.udp.ReadFrom(p) }
-func (c *optInConn) WriteTo(p []byte, a net.Addr) (int, error) { return c.udp.WriteTo(p, a) }
-func (c *optInConn) Close() error                              { return c.udp.Close() }
-func (c *optInConn) LocalAddr() net.Addr                       { return c.udp.LocalAddr() }
-func (c *optInConn) SetDeadline(t time.Time) error             { return c.udp.SetDeadline(t) }
-func (c *optInConn) SetReadDeadline(t time.Time) error         { return c.udp.SetReadDeadline(t) }
-func (c *optInConn) SetWriteDeadline(t time.Time) error        { return c.udp.SetWriteDeadline(t) }
-
-func (c *optInConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
-	n, addr, err := c.udp.ReadFromUDPAddrPort(buffer.FreeBytes())
-	buffer.Truncate(n)
-	return M.SocksaddrFromNetIP(addr), err
-}
-
-func (c *optInConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
-	defer buffer.Release()
-	_, err := c.udp.WriteToUDPAddrPort(buffer.Bytes(), destination.AddrPort())
-	return err
-}
-
-func (c *optInConn) SyscallConnForRead() syscall.RawConn {
-	rawConn, _ := c.udp.SyscallConn()
-	return rawConn
-}
-
-func (c *optInConn) HandleSyscallReadError(err error) ([]byte, error) { return nil, err }
-
-func (c *optInConn) SyscallConnForWrite() syscall.RawConn {
-	rawConn, _ := c.udp.SyscallConn()
-	return rawConn
-}
-
-// Beneath a replaceable wrapper, an ExtendedPacketConn finds recvmmsg and
-// sendmmsg on a conn that explicitly offers its raw conn, and not on one
-// that merely exposes its socket.
-func TestExtendedPacketConnHonorsSyscallOptIn(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		conn net.PacketConn
-		want bool
-	}{
-		{"explicit syscall opt-in", &lifetimeConn{&optInConn{rawUDPSocket(t)}}, true},
-		{"socket-exposing conn", &lifetimeConn{&rewritingConn{rawUDPSocket(t)}}, false},
-	} {
-		conn := NewPacketConn(c.conn).(*ExtendedPacketConn)
-		if _, got := CreatePacketBatchWriter(conn); got != c.want {
-			t.Errorf("%s: batch writer found = %v, want %v", c.name, got, c.want)
-		}
-		if _, got := CreatePacketBatchReadWaiter(conn); got != c.want {
-			t.Errorf("%s: batch reader found = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
