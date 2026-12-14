@@ -93,27 +93,22 @@ func TestServiceNewPacketReturnsWhenReaderStoppedWithFullQueue(t *testing.T) {
 	t.Parallel()
 	s, handler := newServiceTest()
 	destination := M.ParseSocksaddr("1.1.1.1:53")
+	// The session stays open and nothing reads it: its reader has stopped.
 	natConn := fillQueue(t, s, handler, destination)
+	defer natConn.Close()
 	buffer := newServicePacket("late")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		s.NewPacketEx(context.Background(), 1, buffer, M.ParseSocksaddr("10.0.0.1:1000"), destination, initDiscard)
 	}()
-	// Close only once the send has either finished or blocked: a send that
-	// starts after Close takes the closed-session path instead.
-	select {
-	case <-done:
-	case <-time.After(100 * time.Millisecond):
-	}
-	natConn.Close()
 	select {
 	case <-done:
 	case <-time.After(serviceTestTimeout):
-		t.Fatal("NewPacketEx blocked after the session closed")
+		t.Fatal("NewPacketEx blocked on a full queue whose reader has stopped")
 	}
 	if !isReleased(buffer) {
-		t.Fatal("buffer not released")
+		t.Fatal("dropped buffer not released")
 	}
 }
 
